@@ -326,16 +326,49 @@ object O2Geometry {
      */
     fun buildSelectRowEvidence(headerCells: List<RowCell>, rowCells: List<RowCell>): String {
         if (headerCells.isEmpty() || rowCells.isEmpty()) return ""
-        val pairs = rowCells.map { cell ->
-            val bestOverlap = headerCells.maxByOrNull { header -> horizontalOverlap(header.box, cell.box) }
-            val matchedHeader = if (bestOverlap != null && horizontalOverlap(bestOverlap.box, cell.box) > 0f) {
-                bestOverlap
-            } else {
-                headerCells.minByOrNull { header -> abs(header.box.centerX - cell.box.centerX) }!!
+        val sortedHeaders = headerCells.sortedBy { it.box.left }
+        val sortedRows = rowCells.sortedBy { it.box.left }
+        val matchedIndices = IntArray(sortedRows.size) { rowIdx ->
+            val cell = sortedRows[rowIdx]
+            var bestIdx = -1
+            var bestOverlap = 0f
+            for (hIdx in sortedHeaders.indices) {
+                val ov = horizontalOverlap(sortedHeaders[hIdx].box, cell.box)
+                if (ov > bestOverlap) {
+                    bestOverlap = ov
+                    bestIdx = hIdx
+                }
             }
-            "${matchedHeader.text}: ${cell.text}"
+            if (bestIdx >= 0) {
+                bestIdx
+            } else {
+                sortedHeaders.indices.minByOrNull { hIdx ->
+                    abs(sortedHeaders[hIdx].box.centerX - cell.box.centerX)
+                }!!
+            }
         }
-        return pairs.joinToString("; ")
+
+        // Guard narrow single-character headers (e.g. "N") aligned with wider numeric columns when
+        // greedy edge overlap causes two cells to collide onto one neighboring header.
+        if (sortedHeaders.size == sortedRows.size && matchedIndices.toSet().size < sortedRows.size) {
+            val counts = IntArray(sortedHeaders.size)
+            for (hIdx in matchedIndices) counts[hIdx]++
+            for (i in sortedRows.indices) {
+                if (counts[matchedIndices[i]] > 1 && counts[i] == 0) {
+                    val distCol = abs(sortedHeaders[i].box.centerX - sortedRows[i].box.centerX)
+                    val distMatched = abs(sortedHeaders[matchedIndices[i]].box.centerX - sortedRows[i].box.centerX)
+                    if (distCol < distMatched) {
+                        counts[matchedIndices[i]]--
+                        matchedIndices[i] = i
+                        counts[i]++
+                    }
+                }
+            }
+        }
+
+        return sortedRows.indices.joinToString("; ") { rowIdx ->
+            "${sortedHeaders[matchedIndices[rowIdx]].text}: ${sortedRows[rowIdx].text}"
+        }
     }
 
     /**

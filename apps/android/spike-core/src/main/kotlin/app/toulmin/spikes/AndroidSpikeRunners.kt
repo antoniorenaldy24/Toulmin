@@ -4,6 +4,7 @@ import app.toulmin.core.SanitizeTier
 import app.toulmin.core.norm
 import app.toulmin.core.sanitizeText
 import app.toulmin.core.tokBM25
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -20,15 +21,18 @@ class AndroidSpikeRunner(
     suspend fun runAll(options: SpikeRunOptions = SpikeRunOptions()): List<SpikeRunRecord> {
         val env = envProvider.inspectEnvironment()
         val preResolved = if (env.firebaseAppInitialized) resolveTierContext() else null
-        return listOf(
-            runSN4(options),
-            runSA1(options, preResolved),
-            runSA2(options, preResolved),
-            runSA3(options, preResolved),
-            runSA4(options),
-            runSA5(options, preResolved),
-            runSRPAndroidBoundary(options),
-        )
+        val sn4 = runSN4(options)
+        val sa1 = runSA1(options, preResolved)
+        val sa2 = runSA2(options, preResolved)
+        if (env.firebaseAppInitialized) {
+            // Brief inter-spike cooldown so AICore starts S-A3 latency measurements on a fresh budget window.
+            delay(1_500L)
+        }
+        val sa3 = runSA3(options, preResolved)
+        val sa4 = runSA4(options)
+        val sa5 = runSA5(options, preResolved)
+        val srp = runSRPAndroidBoundary(options)
+        return listOf(sn4, sa1, sa2, sa3, sa4, sa5, srp)
     }
 
     suspend fun runById(id: AndroidSpikeId, options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord =
@@ -889,9 +893,9 @@ class AndroidSpikeRunner(
                 val burstPrompt = SpikeFixtures.stage1PromptSample(10, stage1Tpl)
                 for (b in 0 until options.sa3BurstCalls) {
                     val out = if (burstUsesTextJson) {
-                        l1Driver.runTextJsonFallbackCall(burstSchemaId, burstPrompt, resolvedTier)
+                        l1Driver.runTextJsonFallbackCall(burstSchemaId, burstPrompt, resolvedTier, retryOnBusy = false)
                     } else {
-                        l1Driver.runSchemaCall(burstSchemaId, burstPrompt, resolvedTier, useFlatFallback = false)
+                        l1Driver.runSchemaCall(burstSchemaId, burstPrompt, resolvedTier, useFlatFallback = false, retryOnBusy = false)
                     }
                     if (!out.success) {
                         observedQuotaCodes.add("${out.errorClass ?: "Err"}:${out.errorCode ?: out.errorMessage ?: "unknown"}")

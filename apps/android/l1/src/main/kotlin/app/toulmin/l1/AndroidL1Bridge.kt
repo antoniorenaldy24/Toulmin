@@ -102,6 +102,7 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
         prompt: String,
         tier: L1Tier,
         useFlatFallback: Boolean,
+        retryOnBusy: Boolean,
     ): L1SpikeCallOutcome {
         val targetSchemaId = if (useFlatFallback) {
             PromptAndSchemaSot.FLAT_FALLBACK_SCHEMAS[schemaId] ?: schemaId
@@ -145,7 +146,13 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
             )
         }
 
-        val callOutcome = CallL1.execute<String>(deadlineMs = 30_000L) {
+        val callOutcome = CallL1.execute<String>(
+            deadlineMs = 30_000L,
+            retryOnBusy = retryOnBusy,
+            onBusyRetry = { attempt, waitMs ->
+                Log.w("ToulminL1", "L1 BUSY retry=$attempt waitMs=$waitMs schema=$targetSchemaId tier=${tier.name} mode=generateObject")
+            },
+        ) {
             val model = OnDeviceModels.model(targetSchemaId, tier)
             when (targetSchemaId) {
                 "TriageV1" -> runTyped(model, TriageV1.firebaseAISchema(), prompt) { json.encodeToString(it) }
@@ -196,6 +203,7 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
         schemaId: String,
         prompt: String,
         tier: L1Tier,
+        retryOnBusy: Boolean,
     ): L1SpikeCallOutcome {
         if (!hasFirebaseApp() || tier == L1Tier.NONE) {
             val msg = if (!hasFirebaseApp()) "FirebaseApp is not initialized" else "No on-device tier resolved (L1Tier.NONE)"
@@ -216,7 +224,13 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
             )
         }
 
-        val callOutcome = CallL1.execute<String>(deadlineMs = 30_000L) {
+        val callOutcome = CallL1.execute<String>(
+            deadlineMs = 30_000L,
+            retryOnBusy = retryOnBusy,
+            onBusyRetry = { attempt, waitMs ->
+                Log.w("ToulminL1", "L1 BUSY retry=$attempt waitMs=$waitMs schema=$schemaId tier=${tier.name} mode=generateContent_json")
+            },
+        ) {
             val model = OnDeviceModels.model(schemaId, tier)
             val resp = model.generateContent(prompt)
             val raw = resp.text.orEmpty()

@@ -76,12 +76,14 @@ interface L1SpikeDriver {
         prompt: String,
         tier: L1Tier = L1Tier.STABLE,
         useFlatFallback: Boolean = false,
+        retryOnBusy: Boolean = true,
     ): L1SpikeCallOutcome
 
     suspend fun runTextJsonFallbackCall(
         schemaId: String,
         prompt: String,
         tier: L1Tier = L1Tier.STABLE,
+        retryOnBusy: Boolean = true,
     ): L1SpikeCallOutcome
 
     suspend fun measureStreamingFirstToken(

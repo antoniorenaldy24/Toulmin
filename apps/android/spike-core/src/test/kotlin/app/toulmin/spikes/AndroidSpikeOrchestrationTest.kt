@@ -69,6 +69,7 @@ class AndroidSpikeOrchestrationTest {
         private val textJsonFallbackSucceeds: Boolean = true,
     ) : L1SpikeDriver {
         val recordedCalls = ArrayList<Triple<String, L1Tier, String>>()
+        val recordedRetryFlags = ArrayList<Pair<String, Boolean>>()
         private val schemaCallCounter = HashMap<String, Int>()
 
         override fun isFirebaseInitialized(): Boolean = firebaseReady
@@ -109,8 +110,10 @@ class AndroidSpikeOrchestrationTest {
             prompt: String,
             tier: L1Tier,
             useFlatFallback: Boolean,
+            retryOnBusy: Boolean,
         ): L1SpikeCallOutcome {
             recordedCalls.add(Triple(schemaId, tier, if (useFlatFallback) "flat" else "primary"))
+            recordedRetryFlags.add(schemaId to retryOnBusy)
             val count = (schemaCallCounter[schemaId] ?: 0) + 1
             schemaCallCounter[schemaId] = count
 
@@ -203,8 +206,10 @@ class AndroidSpikeOrchestrationTest {
             schemaId: String,
             prompt: String,
             tier: L1Tier,
+            retryOnBusy: Boolean,
         ): L1SpikeCallOutcome {
             recordedCalls.add(Triple(schemaId, tier, "text_json"))
+            recordedRetryFlags.add("${schemaId}_text_json" to retryOnBusy)
             if (!textJsonFallbackSucceeds || tier == L1Tier.NONE || resolvedTier == L1Tier.NONE) {
                 return L1SpikeCallOutcome(
                     success = false,
@@ -549,5 +554,36 @@ class AndroidSpikeOrchestrationTest {
         assertEquals("2", mixedSa3.metrics["TriageV1_success_count"]?.content)
         val triageP50 = mixedSa3.metrics["TriageV1_p50_ms"]?.content?.toDouble() ?: -1.0
         assertTrue(triageP50 >= 200.0, "Expected failed 5 ms call to be excluded, got p50=$triageP50")
+    }
+
+    @Test
+    fun `S-A3 uses retryOnBusy=false for quota burst and S-A2 skips fallbacks when primary passes`() = runTest {
+        val driver = FakeL1Driver(resolvedTier = L1Tier.PREVIEW)
+        val runner = AndroidSpikeRunner(
+            envProvider = FakeEnvProvider(),
+            l1Driver = driver,
+            ocrDriver = FakeOcrDriver(),
+            ftsDriver = FakeFtsDriver(),
+            clock = FakeClock(),
+        )
+        val sa2 = runner.runSA2(SpikeRunOptions(executionMode = ExecutionMode.MOCKED_CONTRACT_TEST, sa2CallsPerSchema = 2))
+        assertEquals(SpikeStatus.PASS, sa2.status)
+        assertEquals("0", sa2.metrics["flatFallbackTested"]?.content)
+        assertEquals("0", sa2.metrics["textJsonFallbackTested"]?.content)
+
+        driver.recordedRetryFlags.clear()
+        val sa3 = runner.runSA3(
+            SpikeRunOptions(
+                executionMode = ExecutionMode.MOCKED_CONTRACT_TEST,
+                includeQuotaBurst = true,
+                sa3CallsPerSchema = 2,
+                sa3BurstCalls = 5,
+            ),
+        )
+        assertEquals(SpikeStatus.PASS, sa3.status)
+        val seqCalls = driver.recordedRetryFlags.dropLast(5)
+        val burstCalls = driver.recordedRetryFlags.takeLast(5)
+        assertTrue(seqCalls.all { it.second }, "Sequential S-A3 latency calls should enable BUSY retry")
+        assertTrue(burstCalls.all { !it.second }, "Quota burst probe should disable BUSY retry (retryOnBusy=false)")
     }
 }

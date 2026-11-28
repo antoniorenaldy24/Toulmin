@@ -128,12 +128,30 @@ class CallL1ContractTest {
     @Test
     fun `error classification distinguishes BUSY and long-term quota`() {
         assertEquals("BUSY", classifyL1Error(RuntimeException("AICore BUSY error 601")))
+        assertEquals(
+            "BUSY",
+            classifyL1Error(
+                RuntimeException(
+                    "[ErrorCode 9] Inference failed",
+                    IllegalStateException("AICore failed with error type 2-INFERENCE_ERROR and error code 9-BUSY: Inference failed."),
+                ),
+            ),
+        )
+        assertEquals("BUSY", classifyL1Error(RuntimeException("[ErrorCode 9] Transient failure")))
         assertEquals("QUOTA_LONG_TERM", classifyL1Error(RuntimeException("Daily quota limit 608")))
         assertEquals("OTHER", classifyL1Error(RuntimeException("Unexpected internal state")))
     }
 
     @Test
-    fun `extractNumericCode parses ErrorCode -110 and negative tokens`() {
+    fun `extractNumericCode parses positive and negative codes including ErrorCode 9 and 9-BUSY`() {
+        assertEquals(
+            "9",
+            CallL1.extractNumericCode(
+                "[ErrorCode 9] AICore failed with error type 2-INFERENCE_ERROR and error code 9-BUSY: Inference failed.",
+            ),
+        )
+        assertEquals("9", CallL1.extractNumericCode("AICore error code 9-BUSY: Inference failed."))
+        assertEquals("9", CallL1.extractNumericCode("9-BUSY: Inference failed."))
         assertEquals(
             "-110",
             CallL1.extractNumericCode(
@@ -141,6 +159,52 @@ class CallL1ContractTest {
             ),
         )
         assertEquals("601", CallL1.extractNumericCode("AICore BUSY error 601"))
+    }
+
+    @Test
+    fun `BUSY backoff retries at 250, 500, 1000 ms while releasing mutex and succeeds on 4th attempt`() = runBlocking {
+        var attempts = 0
+        val observedWaits = mutableListOf<Long>()
+        val mutexLockedDuringWait = mutableListOf<Boolean>()
+        val res = CallL1.execute<String>(
+            deadlineMs = 1_000L,
+            retryOnBusy = true,
+            delayFn = { waitMs ->
+                observedWaits.add(waitMs)
+                mutexLockedDuringWait.add(InferenceMutex.isLocked())
+            },
+        ) {
+            attempts++
+            if (attempts <= 3) {
+                throw RuntimeException("[ErrorCode 9] AICore failed with error code 9-BUSY: Inference failed.")
+            }
+            Triple("ok_after_backoff", "ON_DEVICE", "{}")
+        }
+        assertEquals(4, attempts)
+        assertEquals(listOf(250L, 500L, 1_000L), observedWaits)
+        assertEquals(listOf(false, false, false), mutexLockedDuringWait)
+        assertEquals("ok_after_backoff", res.data)
+        assertEquals(null, res.error)
+        assertFalse(InferenceMutex.isLocked())
+    }
+
+    @Test
+    fun `retryOnBusy false returns ErrorCode 9 immediately without backoff`() = runBlocking {
+        var attempts = 0
+        val observedWaits = mutableListOf<Long>()
+        val res = CallL1.execute<String>(
+            deadlineMs = 1_000L,
+            retryOnBusy = false,
+            delayFn = { waitMs -> observedWaits.add(waitMs) },
+        ) {
+            attempts++
+            throw RuntimeException("[ErrorCode 9] AICore failed with error code 9-BUSY: Inference failed.")
+        }
+        assertEquals(1, attempts)
+        assertTrue(observedWaits.isEmpty())
+        assertEquals("BUSY", res.error)
+        assertEquals("9", res.errorCode)
+        assertFalse(InferenceMutex.isLocked())
     }
 
     @Test

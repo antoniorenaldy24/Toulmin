@@ -126,4 +126,21 @@ class O2GeometryTest {
         assertTrue(res.gate.accepted)
         assertEquals("Baseline \u00B7 Group: DrugA; Baseline \u00B7 Count: 48; Followup \u00B7 Outcome: -12%", res.evidenceString)
     }
+
+    @Test
+    fun `buildSelectRowEvidence resolves narrow 1-char N header over wider numeric cell without colliding into neighbor`() {
+        val headers = listOf(
+            RowCell("Arm", OcrBox(100f, 100f, 380f, 140f)),
+            RowCell("N", OcrBox(515f, 100f, 540f, 140f)),
+            RowCell("Delta", OcrBox(700f, 100f, 820f, 140f)),
+        )
+        // Simulate wide right/left-padded numeric cell slightly grazing "Arm" while centered near "N"
+        val row = listOf(
+            RowCell("Active", OcrBox(100f, 200f, 220f, 240f)),
+            RowCell("54", OcrBox(375f, 200f, 505f, 240f)),
+            RowCell("16%", OcrBox(710f, 200f, 795f, 240f)),
+        )
+        val evidence = O2Geometry.buildSelectRowEvidence(headers, row)
+        assertEquals("Arm: Active; N: 54; Delta: 16%", evidence)
+    }
 }

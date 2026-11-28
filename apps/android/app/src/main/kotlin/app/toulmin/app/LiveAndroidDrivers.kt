@@ -260,60 +260,74 @@ class LiveMlKitOcrDriver(private val context: Context) : OcrSpikeDriver {
         }
 
     private fun renderScenarioBitmap(scenario: O2TestPhotoCase): Bitmap {
-        val width = 1400
-        val height = 900
+        val singleStringRows =
+            scenario.category == O2PhotoCategory.CAPTURE_GATE_TILTED ||
+                scenario.category == O2PhotoCategory.SHORT_TABLE
+        val width = if (singleStringRows) 1400 else 1100
+        val height = if (singleStringRows) 900 else 650
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.WHITE)
 
-        val sansTypeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        val sansNormal = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        val sansBold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = Color.BLACK
-            textSize = if (scenario.category == O2PhotoCategory.CLEAN_TABLE) 42f else 40f
-            typeface = sansTypeface
+            textSize = if (scenario.category == O2PhotoCategory.CLEAN_TABLE) 48f else 42f
+            typeface = sansBold
             textScaleX = 1.0f
+            textAlign = if (singleStringRows) Paint.Align.LEFT else Paint.Align.CENTER
+        }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = Color.BLACK
+            textSize = if (scenario.category == O2PhotoCategory.CLEAN_TABLE) 44f else 40f
+            typeface = sansNormal
+            textScaleX = 1.0f
+            textAlign = if (singleStringRows) Paint.Align.LEFT else Paint.Align.CENTER
         }
 
-        val rowsToDraw = ArrayList<Pair<List<String>, FloatArray>>()
+        val rowsToDraw = ArrayList<Triple<List<String>, FloatArray, Boolean>>()
+        val threeColCenters = floatArrayOf(240f, 550f, 860f)
         if (scenario.hasTwoRowHeader) {
-            // Center "Baseline" cleanly between columns 0 (120) and 1 (520) without glyph distortion,
-            // and place "Followup" over column 2 (920).
-            rowsToDraw.add(scenario.headerRow1 to floatArrayOf(280f, 920f))
-            rowsToDraw.add(scenario.headerRow2 to floatArrayOf(120f, 520f, 920f))
+            // Center "Baseline" between columns 0 (240) and 1 (550), and place "Followup" over column 2 (860).
+            rowsToDraw.add(Triple(scenario.headerRow1, floatArrayOf(395f, 860f), true))
+            rowsToDraw.add(Triple(scenario.headerRow2, threeColCenters, true))
         } else {
-            rowsToDraw.add(scenario.headerRow1 to floatArrayOf(120f, 520f, 920f))
+            rowsToDraw.add(Triple(scenario.headerRow1, threeColCenters, true))
         }
         for (row in scenario.dataRows) {
-            rowsToDraw.add(row to floatArrayOf(120f, 520f, 920f))
+            rowsToDraw.add(Triple(row, threeColCenters, false))
         }
         if (scenario.category == O2PhotoCategory.CAPTURE_GATE_TILTED) {
             rowsToDraw.clear()
-            rowsToDraw.add(listOf("Arm alpha beta 10 20%") to floatArrayOf(120f))
-            rowsToDraw.add(listOf("Group gamma delta 44 11%") to floatArrayOf(120f))
-            rowsToDraw.add(listOf("Cohort epsilon zeta 51 19%") to floatArrayOf(120f))
-            rowsToDraw.add(listOf("Placebo theta iota 30 5%") to floatArrayOf(120f))
-            rowsToDraw.add(listOf("Control kappa lambda 28 8%") to floatArrayOf(120f))
+            rowsToDraw.add(Triple(listOf("Arm alpha beta 10 20%"), floatArrayOf(120f), true))
+            rowsToDraw.add(Triple(listOf("Group gamma delta 44 11%"), floatArrayOf(120f), false))
+            rowsToDraw.add(Triple(listOf("Cohort epsilon zeta 51 19%"), floatArrayOf(120f), false))
+            rowsToDraw.add(Triple(listOf("Placebo theta iota 30 5%"), floatArrayOf(120f), false))
+            rowsToDraw.add(Triple(listOf("Control kappa lambda 28 8%"), floatArrayOf(120f), false))
         } else if (scenario.category == O2PhotoCategory.SHORT_TABLE) {
             rowsToDraw.clear()
-            rowsToDraw.add(listOf("Arm alpha N delta") to floatArrayOf(120f))
-            rowsToDraw.add(listOf("Cohort beta 20 18%") to floatArrayOf(120f))
-            rowsToDraw.add(listOf("Footnote summary line") to floatArrayOf(120f))
+            rowsToDraw.add(Triple(listOf("Arm alpha N delta"), floatArrayOf(120f), true))
+            rowsToDraw.add(Triple(listOf("Cohort beta 20 18%"), floatArrayOf(120f), false))
+            rowsToDraw.add(Triple(listOf("Footnote summary line"), floatArrayOf(120f), false))
         }
 
         var y = 160f
-        for ((idx, pair) in rowsToDraw.withIndex()) {
-            val (cells, xPositions) = pair
+        val yStep = if (singleStringRows) 120f else 110f
+        for ((idx, triple) in rowsToDraw.withIndex()) {
+            val (cells, xPositions, isHeader) = triple
+            val activePaint = if (isHeader && !singleStringRows) headerPaint else bodyPaint
             val angle = scenario.simulatedTiltAnglesDeg.getOrNull(idx)?.toFloat() ?: 0f
             canvas.save()
             if (angle != 0f) {
                 canvas.rotate(angle, 120f, y)
             }
             for ((colIdx, cellText) in cells.withIndex()) {
-                val x = xPositions.getOrElse(colIdx) { 120f + colIdx * 380f }
-                canvas.drawText(cellText, x, y, paint)
+                val x = xPositions.getOrElse(colIdx) { 240f + colIdx * 310f }
+                canvas.drawText(cellText, x, y, activePaint)
             }
             canvas.restore()
-            y += 120f
+            y += yStep
         }
         return bmp
     }
