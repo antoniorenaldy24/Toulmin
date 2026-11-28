@@ -3,7 +3,8 @@
  * `05` §2.2–§2.4, and `04` §4.4 / `AC-GND-02`.
  */
 
-import { getDocument, OPS } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { getDocument, GlobalWorkerOptions, OPS, PDFWorker } from "pdfjs-dist/legacy/build/pdf.mjs";
+import pdfWorkerAssetUrl from "../../workers/pdf.worker.js?worker&url";
 import { chunkPdfPages, type PdfPageInput, type PdfTextItem } from "@toulmin/core-l0";
 import {
   GROUNDING_IFRAME_SANDBOX,
@@ -13,6 +14,8 @@ import {
   type IframeElementLike,
 } from "@toulmin/firebase-client";
 import {
+  createTrustedWorkerScriptUrl,
+  getToulminWorkerPolicy,
   isDomPurifyAvailable,
   sanitizeHtmlWithDomPurify,
   validateRecaptchaScriptUrl,
@@ -60,21 +63,98 @@ function rgbToHex(r: number, g: number, b: number): string {
   return `#${clampByte(r)}${clampByte(g)}${clampByte(b)}`;
 }
 
-async function inspectPdfWithPdfJs(bytes: Uint8Array): Promise<{
+export interface BrowserPdfWorkerHandle {
+  readonly pdfWorker: PDFWorker | undefined;
+  readonly workerMode: "module_worker" | "node_main_thread";
+  readonly resolvedWorkerUrl: string | null;
+  destroy(): void;
+}
+
+export function createPdfWorkerHandle(
+  ctx?: SpikeRuntimeContext,
+  workerUrlOverride?: string
+): BrowserPdfWorkerHandle {
+  const isBrowser = typeof globalThis.window !== "undefined";
+  const WorkerCtor = ctx?.host.workerCtor;
+  if (!isBrowser && !WorkerCtor) {
+    return {
+      pdfWorker: undefined,
+      workerMode: "node_main_thread",
+      resolvedWorkerUrl: null,
+      destroy: () => undefined,
+    };
+  }
+  if (!WorkerCtor) {
+    throw new Error("S-W5 requires browser Worker constructor in LIVE_BROWSER mode.");
+  }
+
+  const origin = ctx?.host.locationOrigin ?? "https://localhost";
+  const parsed = new URL(workerUrlOverride ?? pdfWorkerAssetUrl, origin);
+  if (parsed.origin !== origin) {
+    throw new TypeError(`Blocked cross-origin pdf.js worker URL: ${parsed.origin}`);
+  }
+
+  const useTrustedPolicy = getToulminWorkerPolicy() !== null || parsed.pathname.startsWith("/assets/");
+  const workerScriptUrl = useTrustedPolicy
+    ? createTrustedWorkerScriptUrl(parsed.pathname, origin)
+    : parsed.href;
+
+  // GlobalWorkerOptions.workerSrc strictly requires a string (rejects TrustedScriptURL objects);
+  // keep it set to the validated same-origin URL string while passing TrustedScriptURL to WorkerCtor + PDFWorker({ port }).
+  GlobalWorkerOptions.workerSrc = parsed.href;
+  const rawWorker = new WorkerCtor(workerScriptUrl as string | URL, { type: "module" }) as {
+    addEventListener?: unknown;
+    postMessage?: unknown;
+    terminate?: () => void;
+  };
+  const pdfWorker =
+    typeof rawWorker?.addEventListener === "function" &&
+    typeof rawWorker?.postMessage === "function"
+      ? new PDFWorker({ port: rawWorker } as never)
+      : undefined;
+
+  return {
+    pdfWorker,
+    workerMode: "module_worker",
+    resolvedWorkerUrl: parsed.href,
+    destroy: () => {
+      try {
+        pdfWorker?.destroy();
+      } catch {
+        // Ignore teardown errors on already-terminated worker.
+      }
+      try {
+        rawWorker?.terminate?.();
+      } catch {
+        // Ignore mock termination failures.
+      }
+    },
+  };
+}
+
+async function inspectPdfWithPdfJs(
+  bytes: Uint8Array,
+  ctx?: SpikeRuntimeContext
+): Promise<{
   readonly page: PdfPageInput;
   readonly sawRenderMode3Op: boolean;
   readonly sawWhiteFillOp: boolean;
   readonly operatorCount: number;
+  readonly workerMode: "module_worker" | "node_main_thread";
+  readonly resolvedWorkerUrl: string | null;
 }> {
+  const workerHandle = createPdfWorkerHandle(ctx);
   const loadingTask = getDocument({
     data: new Uint8Array(bytes),
+    ...(workerHandle.pdfWorker ? { worker: workerHandle.pdfWorker } : {}),
     isEvalSupported: false,
     useSystemFonts: false,
     disableFontFace: true,
     verbosity: 0,
   });
-  const doc = await loadingTask.promise;
+  let doc: Awaited<typeof loadingTask.promise> | null = null;
   try {
+    doc = await loadingTask.promise;
     const pdfPage = await doc.getPage(1);
     const viewport = pdfPage.getViewport({ scale: 1 });
     const textContent = await pdfPage.getTextContent();
@@ -163,9 +243,12 @@ async function inspectPdfWithPdfJs(bytes: Uint8Array): Promise<{
       sawRenderMode3Op,
       sawWhiteFillOp,
       operatorCount: opList.fnArray.length,
+      workerMode: workerHandle.workerMode,
+      resolvedWorkerUrl: workerHandle.resolvedWorkerUrl,
     };
   } finally {
-    await doc.destroy().catch(() => undefined);
+    await doc?.destroy().catch(() => undefined);
+    workerHandle.destroy();
   }
 }
 
@@ -203,10 +286,14 @@ async function runSW5(ctx: SpikeRuntimeContext): Promise<SpikeRunRecord> {
   const samples: Array<Record<string, unknown>> = [];
   let droppedAllThree = true;
   let operatorApiExposed = true;
+  let workerMode: "module_worker" | "node_main_thread" = "node_main_thread";
+  let resolvedWorkerUrl: string | null = null;
 
   for (const c of cases) {
     const pdfBytes = buildMinimalPdfBytes(c.stream);
-    const inspected = await inspectPdfWithPdfJs(pdfBytes);
+    const inspected = await inspectPdfWithPdfJs(pdfBytes, ctx);
+    workerMode = inspected.workerMode;
+    resolvedWorkerUrl = inspected.resolvedWorkerUrl;
     const chunked = chunkPdfPages(`sw5_${c.name}`, [inspected.page], {
       sourceKind: "FULLTEXT",
       spike_s_w5_primary: true,
@@ -246,6 +333,8 @@ async function runSW5(ctx: SpikeRuntimeContext): Promise<SpikeRunRecord> {
       : "S-W5 failed to drop all 3 hidden-text cases or did not expose operator list cues.",
     metrics: {
       pdfJsVersion: envMeta.pdfJsVersion,
+      workerMode,
+      resolvedWorkerUrl,
       casesTested: cases.length,
       droppedAllThree,
       operatorApiExposed,

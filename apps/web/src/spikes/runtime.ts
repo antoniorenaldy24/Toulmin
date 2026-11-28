@@ -131,7 +131,50 @@ export function createSpikeRuntimeContext(options?: {
       return null;
     }
     try {
-      lazyFirebaseRuntime = createFirebaseRuntime(options?.runtimeOptions);
+      const runtimeOptions = options?.runtimeOptions;
+      const effectiveSdk = !capabilities.recaptchaSiteKeyPresent
+        ? {
+            ...(runtimeOptions?.sdk ?? {}),
+            // Prevent recaptcha/enterprise.js from booting with an empty sitekey on Spark-plan local setups.
+            initializeAppCheck: () => {
+              throw new Error("RECAPTCHA_SITE_KEY_MISSING");
+            },
+          }
+        : runtimeOptions?.sdk;
+      const baseRuntime = createFirebaseRuntime({
+        ...(runtimeOptions ?? {}),
+        ...(effectiveSdk ? { sdk: effectiveSdk } : {}),
+      });
+      const baseGetModel = baseRuntime.sdk.getGenerativeModel;
+      lazyFirebaseRuntime = {
+        ...baseRuntime,
+        sdk: {
+          ...baseRuntime.sdk,
+          getGenerativeModel: (ai, modelParams) => {
+            const mp = modelParams as {
+              onDeviceParams?: {
+                createOptions?: Record<string, unknown>;
+                promptOptions?: Record<string, unknown>;
+              };
+            };
+            if (mp?.onDeviceParams && !mp.onDeviceParams.createOptions?.["expectedOutputs"]) {
+              const patchedParams = {
+                ...mp,
+                onDeviceParams: {
+                  ...mp.onDeviceParams,
+                  createOptions: {
+                    expectedInputs: [{ type: "text", languages: ["en"] }],
+                    expectedOutputs: [{ type: "text", languages: ["en"] }],
+                    ...(mp.onDeviceParams.createOptions ?? {}),
+                  },
+                },
+              };
+              return baseGetModel(ai, patchedParams as never);
+            }
+            return baseGetModel(ai, modelParams);
+          },
+        },
+      };
       return lazyFirebaseRuntime;
     } catch {
       lazyFirebaseRuntime = null;

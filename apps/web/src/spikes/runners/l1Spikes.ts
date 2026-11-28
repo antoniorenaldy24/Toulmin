@@ -145,13 +145,13 @@ function buildOnDeviceSpikeModel(
           : {}),
       },
       onDeviceParams: {
-        ...(options?.systemInstruction !== undefined
-          ? {
-              createOptions: {
-                initialPrompts: [{ role: "system", content: options.systemInstruction }],
-              },
-            }
-          : {}),
+        createOptions: {
+          expectedInputs: [{ type: "text", languages: ["en"] }],
+          expectedOutputs: [{ type: "text", languages: ["en"] }],
+          ...(options?.systemInstruction !== undefined
+            ? { initialPrompts: [{ role: "system", content: options.systemInstruction }] }
+            : {}),
+        },
         promptOptions: {
           responseConstraint: schema,
           ...(options?.omitResponseConstraintInput ? { omitResponseConstraintInput: true } : {}),
@@ -481,7 +481,36 @@ async function runSW3(ctx: SpikeRuntimeContext, options?: SpikeRunOptions): Prom
   });
 
   try {
-    const inputQuota = typeof session.inputQuota === "number" ? session.inputQuota : null;
+    const legacyInputQuota = typeof session.inputQuota === "number" ? session.inputQuota : null;
+    const contextWindow = typeof session.contextWindow === "number" ? session.contextWindow : null;
+    const inputQuota = legacyInputQuota ?? contextWindow;
+    const quotaApiSurface =
+      legacyInputQuota !== null
+        ? "inputQuota"
+        : contextWindow !== null
+          ? "contextWindow"
+          : "none";
+
+    const measureFn =
+      typeof session.measureInputUsage === "function"
+        ? (promptText: string, opts?: Readonly<Record<string, unknown>>) =>
+            session.measureInputUsage!(promptText, opts)
+        : typeof session.measureContextUsage === "function"
+          ? (promptText: string, opts?: Readonly<Record<string, unknown>>) =>
+              session.measureContextUsage!(promptText, opts)
+          : null;
+    const usageApiSurface =
+      typeof session.measureInputUsage === "function"
+        ? "measureInputUsage"
+        : typeof session.measureContextUsage === "function"
+          ? "measureContextUsage"
+          : "none";
+
+    const sessionProto = Object.getPrototypeOf(session);
+    const sessionApiMembers = sessionProto
+      ? Object.getOwnPropertyNames(sessionProto).join(",")
+      : Object.keys(session).join(",");
+
     const stage1EightyCount = Math.min(promptsPerSchema, 10);
     const stage1NormalCount = Math.max(0, promptsPerSchema - stage1EightyCount);
     const schemasAndPrompts: Array<{ schemaId: SchemaId; prompts: string[] }> = [
@@ -518,27 +547,45 @@ async function runSW3(ctx: SpikeRuntimeContext, options?: SpikeRunOptions): Prom
     const perSchemaWith: Record<string, number[]> = { TriageV1: [], VerdictV1: [], B5CheckV1: [] };
     const perSchemaWithout: Record<string, number[]> = { TriageV1: [], VerdictV1: [], B5CheckV1: [] };
     const rawSamples: Array<Record<string, unknown>> = [];
+    let measureOptionsError: string | null = null;
 
-    if (typeof session.measureInputUsage === "function") {
+    const tryMeasure = async (
+      promptText: string,
+      opts?: Readonly<Record<string, unknown>>
+    ): Promise<number | null> => {
+      if (!measureFn) return null;
+      try {
+        const val = opts !== undefined ? await measureFn(promptText, opts) : await measureFn(promptText);
+        return typeof val === "number" && Number.isFinite(val) ? val : null;
+      } catch (err) {
+        if (!measureOptionsError) {
+          measureOptionsError = err instanceof Error ? err.message : String(err);
+        }
+        return null;
+      }
+    };
+
+    if (measureFn) {
       for (const group of schemasAndPrompts) {
         const schema = SCHEMAS[group.schemaId];
         for (let idx = 0; idx < group.prompts.length; idx += 1) {
           const promptText = group.prompts[idx]!;
-          const bareUsage = await session.measureInputUsage(promptText);
-          const withSchema = await session.measureInputUsage(promptText, {
-            responseConstraint: schema,
-          });
-          const omittedSchema = await session.measureInputUsage(promptText, {
+          const bareUsage = await tryMeasure(promptText);
+          const withSchema =
+            (await tryMeasure(promptText, { responseConstraint: schema })) ?? bareUsage;
+          const omittedSchema = await tryMeasure(promptText, {
             responseConstraint: schema,
             omitResponseConstraintInput: true,
           });
-          perSchemaBare[group.schemaId]!.push(bareUsage);
-          perSchemaWith[group.schemaId]!.push(withSchema);
-          perSchemaWithout[group.schemaId]!.push(omittedSchema);
+          if (bareUsage !== null) perSchemaBare[group.schemaId]!.push(bareUsage);
+          if (withSchema !== null) perSchemaWith[group.schemaId]!.push(withSchema);
+          if (omittedSchema !== null) perSchemaWithout[group.schemaId]!.push(omittedSchema);
           if (idx < 2) {
             rawSamples.push({
               schemaId: group.schemaId,
               sampleIndex: idx,
+              quotaApiSurface,
+              usageApiSurface,
               tokensBarePrompt: bareUsage,
               tokensWithSchema: withSchema,
               tokensOmitResponseConstraintInput: omittedSchema,
@@ -617,9 +664,15 @@ async function runSW3(ctx: SpikeRuntimeContext, options?: SpikeRunOptions): Prom
       environment: envMeta,
       status: passed ? "PASS" : "FAIL",
       primaryRecommended: passed,
-      summary: `S-W3 inputQuota=${inputQuota ?? "unreadable"}, measured ${totalMeasuredPrompts} prompts across 3 schemas, 80-word max=${stage1Max80WordTokens ?? "n/a"} (bare=${stage1Max80WordBare ?? "n/a"}, ceiling=${stage1RecommendedCeiling}), omitForwarded=${String(omitOptionForwarded)}.`,
+      summary: `S-W3 ${quotaApiSurface}=${inputQuota ?? "unreadable"} (usage=${usageApiSurface}), measured ${totalMeasuredPrompts} prompts across 3 schemas, 80-word max=${stage1Max80WordTokens ?? "n/a"} (bare=${stage1Max80WordBare ?? "n/a"}, ceiling=${stage1RecommendedCeiling}), omitForwarded=${String(omitOptionForwarded)}.`,
       metrics: {
         inputQuota,
+        contextWindow,
+        legacyInputQuota,
+        quotaApiSurface,
+        usageApiSurface,
+        sessionApiMembers,
+        measureOptionsError,
         promptsMeasuredTotal: totalMeasuredPrompts,
         stage1Prompt80TokensBare: stage1Max80WordBare,
         stage1Prompt80TokensWithSchema: stage1Max80WordTokens,

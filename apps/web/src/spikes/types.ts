@@ -136,7 +136,10 @@ export interface SpikeRunRecord {
 
 export interface PromptSessionLike {
   readonly inputQuota?: number;
+  readonly contextWindow?: number;
+  readonly contextUsage?: number;
   measureInputUsage?(prompt: string, options?: Readonly<Record<string, unknown>>): Promise<number>;
+  measureContextUsage?(prompt: string, options?: Readonly<Record<string, unknown>>): Promise<number>;
   prompt?(input: string, options?: Readonly<Record<string, unknown>>): Promise<string>;
   destroy?(): void;
 }

@@ -11,7 +11,8 @@ import {
   formatSpikeMarkdown,
   formatSpikeSuiteMarkdown,
 } from "../src/spikes/export.js";
-import { SPIKE_REGISTRY, runSpike } from "../src/spikes/registry.js";
+import { SPIKE_REGISTRY, runSpike, runSpikeSuite } from "../src/spikes/registry.js";
+import { createPdfWorkerHandle } from "../src/spikes/runners/platformSpikes.js";
 import { createSpikeRuntimeContext } from "../src/spikes/runtime.js";
 import { computeWebL1DeadlineMs } from "../src/spikes/stats.js";
 import type { Phase0SpikeId } from "../src/spikes/types.js";
@@ -676,5 +677,199 @@ describe("Phase 0 Web & Backend spike harness orchestration & offline contract c
     expect(maxTokRes.metrics["anyMaxTokens"]).toBe(true);
     expect(maxTokRes.metrics["recommendedMaxOutputTokens"]).toBe(4096);
     expect(maxTokRes.metrics["recommendedL2Mode"]).toBe("SCHEMA");
+  });
+
+  it("supports Chrome 158 S-W3 contextWindow/measureContextUsage, sets expectedOutputs, and guards empty reCAPTCHA sitekey", async () => {
+    let modelTick = 100;
+    const capturedBuildParams: Array<Record<string, unknown>> = [];
+    const chrome158BaseRt = createMockRuntime({
+      promptResponse: (_prompt, mp) => {
+        modelTick += 15;
+        capturedBuildParams.push(mp ?? {});
+        return {
+          inferenceSource: "ON_DEVICE",
+          rawText: JSON.stringify({
+            s1_atoms: [{ a1_start: 0, a2_end: 3, a3_type: "CAUSAL" }],
+            s2_worth: "HIGH",
+            s3_uncited: false,
+            s4_bib: [0],
+          }),
+        };
+      },
+    });
+
+    const sw3Chrome158Ctx = createSpikeRuntimeContext({
+      executionMode: "MOCKED_CONTRACT_TEST",
+      host: {
+        nowMs: () => modelTick,
+        nowPerfMs: () => modelTick,
+        languageModel: {
+          availability: async () => "available",
+          create: async () => ({
+            contextWindow: 9216,
+            contextUsage: 0,
+            measureContextUsage: async (_p, opts) => (opts?.["omitResponseConstraintInput"] ? 280 : 490),
+            destroy: () => undefined,
+          }),
+        },
+      },
+      injectedFirebaseRuntime: chrome158BaseRt,
+      envReportOverride: async () => ({ readiness: "available", chromeMajor: 158, reasons: [] }),
+    });
+
+    const sw3Res = await runSpike("S-W3", sw3Chrome158Ctx, { maxIterations: 2 });
+    expect(sw3Res.status).toBe("PASS");
+    expect(sw3Res.metrics["inputQuota"]).toBe(9216);
+    expect(sw3Res.metrics["contextWindow"]).toBe(9216);
+    expect(sw3Res.metrics["legacyInputQuota"]).toBeNull();
+    expect(sw3Res.metrics["quotaApiSurface"]).toBe("contextWindow");
+    expect(sw3Res.metrics["usageApiSurface"]).toBe("measureContextUsage");
+    expect(sw3Res.metrics["promptsMeasuredTotal"]).toBe(6);
+    expect(sw3Res.metrics["omitOptionForwarded"]).toBe(true);
+
+    // Every buildOnDeviceSpikeModel invocation must set expectedOutputs to avoid Chrome 158 language warnings
+    expect(capturedBuildParams.length).toBeGreaterThan(0);
+    for (const mp of capturedBuildParams) {
+      const createOpts = (mp["onDeviceParams"] as Record<string, unknown> | undefined)?.[
+        "createOptions"
+      ] as { expectedOutputs?: Array<{ type: string; languages?: string[] }> } | undefined;
+      expect(createOpts?.expectedOutputs).toEqual([{ type: "text", languages: ["en"] }]);
+    }
+
+    // Spark-plan setup with empty VITE_RECAPTCHA_ENTERPRISE_SITE_KEY must never invoke SDK initializeAppCheck("")
+    let realInitializeAppCheckCalled = false;
+    let sdkSeenOnDeviceCreateOpts: Record<string, unknown> | undefined;
+    const sparkCtx = createSpikeRuntimeContext({
+      executionMode: "MOCKED_CONTRACT_TEST",
+      runtimeOptions: {
+        config: {
+          firebaseConfig: {
+            apiKey: "public-web-api-key",
+            appId: "1:123:web:spark",
+            messagingSenderId: "123",
+          },
+          recaptchaEnterpriseSiteKey: "",
+        },
+        sdk: {
+          initializeApp: () => ({}) as FirebaseRuntime["app"],
+          initializeAppCheck: () => {
+            realInitializeAppCheckCalled = true;
+            return {} as NonNullable<FirebaseRuntime["appCheck"]>;
+          },
+          getAuth: () => ({ currentUser: null }) as FirebaseRuntime["auth"],
+          getAI: () => ({}) as FirebaseRuntime["ai"],
+          getGenerativeModel: (_ai, params) => {
+            sdkSeenOnDeviceCreateOpts = (
+              (params as unknown as Record<string, unknown>)["onDeviceParams"] as
+                | Record<string, unknown>
+                | undefined
+            )?.["createOptions"] as Record<string, unknown> | undefined;
+            return {} as ReturnType<FirebaseRuntime["sdk"]["getGenerativeModel"]>;
+          },
+          getRemoteConfig: () => ({ settings: {}, defaultConfig: {} }) as unknown as FirebaseRuntime["rc"],
+          fetchAndActivate: async () => false,
+          getRcString: () => "",
+          getRcNumber: () => 0,
+          getRcBoolean: () => false,
+          getFunctions: () => ({}) as FirebaseRuntime["functions"],
+        },
+      },
+    });
+
+    const sparkRt = sparkCtx.getFirebaseRuntime();
+    expect(sparkRt).not.toBeNull();
+    expect(realInitializeAppCheckCalled).toBe(false);
+    expect(sparkRt!.appCheck).toBeNull();
+    expect(
+      sparkRt!.telemetry.snapshot().events.some((e) => e.appCheckInitError !== undefined),
+    ).toBe(true);
+
+    // Wrapper on runtime.sdk.getGenerativeModel injects default expectedOutputs when missing
+    sparkRt!.sdk.getGenerativeModel(sparkRt!.ai, {
+      mode: "only_on_device",
+      onDeviceParams: { promptOptions: {} },
+    } as never);
+    expect(sdkSeenOnDeviceCreateOpts?.["expectedOutputs"]).toEqual([
+      { type: "text", languages: ["en"] },
+    ]);
+  });
+
+  it("constructs same-origin S-W5 PDF worker with Trusted Types support and continues runSpikeSuite after unhandled errors", async () => {
+    let receivedWorkerUrl: unknown = null;
+    let terminated = false;
+    class MockWorker {
+      constructor(url: string | URL) {
+        receivedWorkerUrl = url;
+      }
+      terminate() {
+        terminated = true;
+      }
+    }
+
+    const prevPolicies = globalThis.__toulminTrustedPolicies;
+    try {
+      globalThis.__toulminTrustedPolicies = {
+        worker: {
+          name: "toulmin-worker",
+          createScriptURL: (input: string) => ({ trustedUrl: input }),
+        },
+      };
+      const workerCtx = createSpikeRuntimeContext({
+        executionMode: "MOCKED_CONTRACT_TEST",
+        host: {
+          locationOrigin: "https://toulmin.web.app",
+          workerCtor: MockWorker as never,
+        },
+      });
+      // Production build asset URL passes Trusted Types toulmin-worker policy
+      const prodHandle = createPdfWorkerHandle(workerCtx, "/assets/pdf.worker-test.js");
+      expect(prodHandle.workerMode).toBe("module_worker");
+      expect(prodHandle.resolvedWorkerUrl).toBe("https://toulmin.web.app/assets/pdf.worker-test.js");
+      expect(receivedWorkerUrl).toEqual({
+        trustedUrl: "https://toulmin.web.app/assets/pdf.worker-test.js",
+      });
+      prodHandle.destroy();
+      expect(terminated).toBe(true);
+
+      // Vite dev server path (without Trusted Types bootstrap) falls back to plain same-origin URL
+      delete (globalThis as { __toulminTrustedPolicies?: unknown }).__toulminTrustedPolicies;
+      const devHandle = createPdfWorkerHandle(workerCtx);
+      expect(devHandle.workerMode).toBe("module_worker");
+      expect(devHandle.resolvedWorkerUrl).toContain("https://toulmin.web.app/");
+      devHandle.destroy();
+    } finally {
+      if (prevPolicies === undefined) {
+        delete (globalThis as { __toulminTrustedPolicies?: unknown }).__toulminTrustedPolicies;
+      } else {
+        globalThis.__toulminTrustedPolicies = prevPolicies;
+      }
+    }
+
+    // If S-W5 throws unexpectedly in suite mode, S-W5 records FAIL and S-W6 + S-N4 still execute cleanly
+    class ExplodingWorker {
+      constructor() {
+        throw new Error("Simulated S-W5 worker crash");
+      }
+    }
+    const throwingSuiteCtx = createSpikeRuntimeContext({
+      executionMode: "MOCKED_CONTRACT_TEST",
+      host: {
+        locationOrigin: "https://toulmin.web.app",
+        workerCtor: ExplodingWorker as never,
+        navigatorLike: { platform: "Win32", userAgent: "Chrome/158", onLine: false },
+      },
+      envReportOverride: async () => ({ readiness: "available", chromeMajor: 158, reasons: [] }),
+    });
+    const suiteRecords = await runSpikeSuite(["S-W5", "S-W6", "S-N4"], throwingSuiteCtx, {
+      manualInputs: {
+        internalsModelName: "OptimizationGuideOnDeviceModel",
+        internalsComponentVersion: "2025.8.8.1141",
+      },
+    });
+    expect(suiteRecords.map((r) => r.spikeId)).toEqual(["S-W5", "S-W6", "S-N4"]);
+    expect(suiteRecords[0]?.status).toBe("FAIL");
+    expect(suiteRecords[0]?.metrics["unhandledError"]).toContain("Simulated S-W5 worker crash");
+    expect(suiteRecords[1]?.spikeId).toBe("S-W6");
+    expect(suiteRecords[2]?.status).toBe("PASS");
   });
 });
