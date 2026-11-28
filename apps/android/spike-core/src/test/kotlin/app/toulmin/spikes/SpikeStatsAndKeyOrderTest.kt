@@ -57,4 +57,18 @@ class SpikeStatsAndKeyOrderTest {
             SpikeStats.extractTopLevelJsonKeys(nestedJson),
         )
     }
+
+    @Test
+    fun `extractJsonObject strips code fences, preamble, and trailing commas`() {
+        val raw = """
+            Here is the JSON output:
+            ```json
+            {"s1_worth": true, "s2_atoms": [{"a1_claim": "x",}],}
+            ```
+        """.trimIndent()
+        assertEquals(
+            """{"s1_worth": true, "s2_atoms": [{"a1_claim": "x"}]}""",
+            SpikeStats.extractJsonObject(raw),
+        )
+    }
 }

@@ -1,6 +1,7 @@
 package app.toulmin.l1
 
 import android.content.Context
+import android.util.Log
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.type.JsonSchema
 import com.google.firebase.ai.type.PublicPreviewAPI
@@ -23,9 +24,35 @@ import app.toulmin.spikes.L1Tier
 import app.toulmin.spikes.LinkedClassAudit
 import app.toulmin.spikes.OnDeviceAvailability
 import app.toulmin.spikes.PromptAndSchemaSot
+import app.toulmin.spikes.SpikeStats
 import app.toulmin.spikes.TierCascadeProbeResult
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+internal object SchemaJsonDecoder {
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
+
+    fun decodeAndCanonicalize(schemaId: String, rawText: String): Result<String> = runCatching {
+        val extracted = SpikeStats.extractJsonObject(rawText)
+            ?: throw IllegalArgumentException("No balanced JSON object in generateContent output")
+        when (schemaId) {
+            "TriageV1" -> json.encodeToString(json.decodeFromString<TriageV1>(extracted))
+            "TriageFlatV1" -> json.encodeToString(json.decodeFromString<TriageFlatV1>(extracted))
+            "VerdictV1" -> json.encodeToString(json.decodeFromString<VerdictV1>(extracted))
+            "VerdictV1_cap30" -> json.encodeToString(json.decodeFromString<VerdictV1_cap30>(extracted))
+            "VerdictV1_cap20" -> json.encodeToString(json.decodeFromString<VerdictV1_cap20>(extracted))
+            "VerdictFlatV1" -> json.encodeToString(json.decodeFromString<VerdictFlatV1>(extracted))
+            "B5CheckV1" -> json.encodeToString(json.decodeFromString<B5CheckV1>(extracted))
+            "O2PhysicalExtractV1" -> json.encodeToString(json.decodeFromString<O2PhysicalExtractV1>(extracted))
+            "O2PhysicalExtractFlatV1" -> json.encodeToString(json.decodeFromString<O2PhysicalExtractFlatV1>(extracted))
+            "AltSourcesV1" -> json.encodeToString(json.decodeFromString<AltSourcesV1>(extracted))
+            else -> throw IllegalArgumentException("Unknown schemaId: $schemaId")
+        }
+    }
+}
 
 @OptIn(PublicPreviewAPI::class)
 class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
@@ -34,10 +61,27 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
     private fun hasFirebaseApp(): Boolean =
         runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
 
+    private fun logL1Failure(
+        schemaId: String,
+        tier: L1Tier,
+        mode: String,
+        errorClass: String?,
+        errorCode: String?,
+        errorMessage: String?,
+        rootCause: String?,
+    ) {
+        Log.w(
+            "ToulminL1",
+            "L1 failure schema=$schemaId tier=${tier.name} mode=$mode " +
+                "errorClass=${errorClass ?: "none"} code=${errorCode ?: "none"} " +
+                "message=${errorMessage ?: "none"} cause=${rootCause ?: "none"}",
+        )
+    }
+
     override fun isFirebaseInitialized(): Boolean = hasFirebaseApp()
 
     override suspend fun checkStatus(tier: L1Tier): OnDeviceAvailability {
-        if (!hasFirebaseApp()) return OnDeviceAvailability.UNAVAILABLE
+        if (!hasFirebaseApp() || tier == L1Tier.NONE) return OnDeviceAvailability.UNAVAILABLE
         return OnDeviceModels.checkStatus(tier)
     }
 
@@ -65,6 +109,8 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
             schemaId
         }
         if (!hasFirebaseApp()) {
+            val msg = "FirebaseApp is not initialized"
+            logL1Failure(targetSchemaId, tier, "generateObject", "IllegalStateException", null, msg, null)
             return L1SpikeCallOutcome(
                 success = false,
                 schemaId = targetSchemaId,
@@ -76,7 +122,26 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
                 latencyMs = 0L,
                 errorClass = "IllegalStateException",
                 errorCode = null,
-                errorMessage = "FirebaseApp is not initialized",
+                errorMessage = msg,
+                rootCause = null,
+            )
+        }
+        if (tier == L1Tier.NONE) {
+            val msg = "No on-device tier resolved (L1Tier.NONE)"
+            logL1Failure(targetSchemaId, tier, "generateObject", "IllegalStateException", null, msg, null)
+            return L1SpikeCallOutcome(
+                success = false,
+                schemaId = targetSchemaId,
+                tier = tier,
+                inferenceSource = "NONE",
+                rawText = null,
+                decodedSummary = null,
+                outputChars = 0,
+                latencyMs = 0L,
+                errorClass = "IllegalStateException",
+                errorCode = null,
+                errorMessage = msg,
+                rootCause = null,
             )
         }
 
@@ -97,9 +162,22 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
             }
         }
 
+        val success = callOutcome.data != null && callOutcome.error == null
+        if (!success) {
+            logL1Failure(
+                schemaId = targetSchemaId,
+                tier = tier,
+                mode = "generateObject",
+                errorClass = callOutcome.errorClass,
+                errorCode = callOutcome.errorCode,
+                errorMessage = callOutcome.errorMessage ?: callOutcome.error,
+                rootCause = callOutcome.rootCause,
+            )
+        }
+
         val rawOrSerialized = callOutcome.rawText ?: callOutcome.data
         return L1SpikeCallOutcome(
-            success = callOutcome.data != null && callOutcome.error == null,
+            success = success,
             schemaId = targetSchemaId,
             tier = tier,
             inferenceSource = callOutcome.inferenceSource,
@@ -110,6 +188,112 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
             errorClass = callOutcome.errorClass,
             errorCode = callOutcome.errorCode,
             errorMessage = callOutcome.errorMessage ?: callOutcome.error,
+            rootCause = callOutcome.rootCause,
+        )
+    }
+
+    override suspend fun runTextJsonFallbackCall(
+        schemaId: String,
+        prompt: String,
+        tier: L1Tier,
+    ): L1SpikeCallOutcome {
+        if (!hasFirebaseApp() || tier == L1Tier.NONE) {
+            val msg = if (!hasFirebaseApp()) "FirebaseApp is not initialized" else "No on-device tier resolved (L1Tier.NONE)"
+            logL1Failure(schemaId, tier, "generateContent_json", "IllegalStateException", null, msg, null)
+            return L1SpikeCallOutcome(
+                success = false,
+                schemaId = schemaId,
+                tier = tier,
+                inferenceSource = "NONE",
+                rawText = null,
+                decodedSummary = null,
+                outputChars = 0,
+                latencyMs = 0L,
+                errorClass = "IllegalStateException",
+                errorCode = null,
+                errorMessage = msg,
+                rootCause = null,
+            )
+        }
+
+        val callOutcome = CallL1.execute<String>(deadlineMs = 30_000L) {
+            val model = OnDeviceModels.model(schemaId, tier)
+            val resp = model.generateContent(prompt)
+            val raw = resp.text.orEmpty()
+            val src = mapInferenceSource(resp.inferenceSource)
+            Triple(raw, src, raw)
+        }
+
+        if (callOutcome.error != null || callOutcome.rawText == null) {
+            logL1Failure(
+                schemaId = schemaId,
+                tier = tier,
+                mode = "generateContent_json",
+                errorClass = callOutcome.errorClass,
+                errorCode = callOutcome.errorCode,
+                errorMessage = callOutcome.errorMessage ?: callOutcome.error,
+                rootCause = callOutcome.rootCause,
+            )
+            return L1SpikeCallOutcome(
+                success = false,
+                schemaId = schemaId,
+                tier = tier,
+                inferenceSource = callOutcome.inferenceSource,
+                rawText = callOutcome.rawText,
+                decodedSummary = null,
+                outputChars = callOutcome.rawText?.length ?: 0,
+                latencyMs = callOutcome.ms,
+                errorClass = callOutcome.errorClass,
+                errorCode = callOutcome.errorCode,
+                errorMessage = callOutcome.errorMessage ?: callOutcome.error,
+                rootCause = callOutcome.rootCause,
+            )
+        }
+
+        val rawText = callOutcome.rawText
+        val decoded = SchemaJsonDecoder.decodeAndCanonicalize(schemaId, rawText)
+        if (decoded.isFailure) {
+            val err = decoded.exceptionOrNull()
+            val root = generateSequence(err?.cause) { it.cause }.lastOrNull()
+            val rootStr = root?.let { "${it.javaClass.name}: ${it.message}" }
+            logL1Failure(
+                schemaId = schemaId,
+                tier = tier,
+                mode = "generateContent_json",
+                errorClass = err?.javaClass?.name,
+                errorCode = null,
+                errorMessage = err?.message,
+                rootCause = rootStr,
+            )
+            return L1SpikeCallOutcome(
+                success = false,
+                schemaId = schemaId,
+                tier = tier,
+                inferenceSource = callOutcome.inferenceSource,
+                rawText = rawText,
+                decodedSummary = null,
+                outputChars = rawText.length,
+                latencyMs = callOutcome.ms,
+                errorClass = err?.javaClass?.name,
+                errorCode = null,
+                errorMessage = err?.message,
+                rootCause = rootStr,
+            )
+        }
+
+        return L1SpikeCallOutcome(
+            success = true,
+            schemaId = schemaId,
+            tier = tier,
+            inferenceSource = callOutcome.inferenceSource,
+            rawText = rawText,
+            decodedSummary = decoded.getOrThrow(),
+            outputChars = rawText.length,
+            latencyMs = callOutcome.ms,
+            errorClass = null,
+            errorCode = null,
+            errorMessage = null,
+            rootCause = null,
         )
     }
 
@@ -131,7 +315,7 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
         prompt: String,
         tier: L1Tier,
     ): L1StreamTimingOutcome? {
-        if (!hasFirebaseApp()) return null
+        if (!hasFirebaseApp() || tier == L1Tier.NONE) return null
         val t0 = System.nanoTime() / 1_000_000L
         var firstTokenMs = -1L
         val sb = StringBuilder()
@@ -157,6 +341,16 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
                 errorMessage = null,
             )
         } catch (t: Throwable) {
+            val root = generateSequence(t.cause) { it.cause }.lastOrNull()
+            logL1Failure(
+                schemaId = schemaId,
+                tier = tier,
+                mode = "generateContentStream",
+                errorClass = t.javaClass.name,
+                errorCode = CallL1.extractNumericCode(t.message),
+                errorMessage = t.message,
+                rootCause = root?.let { "${it.javaClass.name}: ${it.message}" },
+            )
             L1StreamTimingOutcome(
                 success = false,
                 timeToFirstTokenMs = -1L,

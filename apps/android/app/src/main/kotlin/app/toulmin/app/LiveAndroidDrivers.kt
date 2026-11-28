@@ -266,16 +266,19 @@ class LiveMlKitOcrDriver(private val context: Context) : OcrSpikeDriver {
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.WHITE)
 
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val sansTypeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = Color.BLACK
-            textSize = 34f
-            typeface = Typeface.MONOSPACE
+            textSize = if (scenario.category == O2PhotoCategory.CLEAN_TABLE) 42f else 40f
+            typeface = sansTypeface
+            textScaleX = 1.0f
         }
 
         val rowsToDraw = ArrayList<Pair<List<String>, FloatArray>>()
         if (scenario.hasTwoRowHeader) {
-            // Draw "Baseline" wide across columns 0..1 (120..520) and "Followup" over column 2 (920)
-            rowsToDraw.add(scenario.headerRow1 to floatArrayOf(180f, 920f))
+            // Center "Baseline" cleanly between columns 0 (120) and 1 (520) without glyph distortion,
+            // and place "Followup" over column 2 (920).
+            rowsToDraw.add(scenario.headerRow1 to floatArrayOf(280f, 920f))
             rowsToDraw.add(scenario.headerRow2 to floatArrayOf(120f, 520f, 920f))
         } else {
             rowsToDraw.add(scenario.headerRow1 to floatArrayOf(120f, 520f, 920f))
@@ -307,12 +310,7 @@ class LiveMlKitOcrDriver(private val context: Context) : OcrSpikeDriver {
             }
             for ((colIdx, cellText) in cells.withIndex()) {
                 val x = xPositions.getOrElse(colIdx) { 120f + colIdx * 380f }
-                if (scenario.hasTwoRowHeader && idx == 0 && colIdx == 0) {
-                    val widePaint = Paint(paint).apply { textScaleX = 2.4f }
-                    canvas.drawText(cellText, x, y, widePaint)
-                } else {
-                    canvas.drawText(cellText, x, y, paint)
-                }
+                canvas.drawText(cellText, x, y, paint)
             }
             canvas.restore()
             y += 120f

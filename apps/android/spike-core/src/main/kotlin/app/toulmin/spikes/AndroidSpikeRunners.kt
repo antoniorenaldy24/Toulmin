@@ -17,26 +17,54 @@ class AndroidSpikeRunner(
     private val ftsDriver: FtsSpikeDriver,
     private val clock: ClockProvider = SystemClockProvider,
 ) {
-    suspend fun runAll(options: SpikeRunOptions = SpikeRunOptions()): List<SpikeRunRecord> = listOf(
-        runSN4(options),
-        runSA1(options),
-        runSA2(options),
-        runSA3(options),
-        runSA4(options),
-        runSA5(options),
-        runSRPAndroidBoundary(options),
-    )
+    suspend fun runAll(options: SpikeRunOptions = SpikeRunOptions()): List<SpikeRunRecord> {
+        val env = envProvider.inspectEnvironment()
+        val preResolved = if (env.firebaseAppInitialized) resolveTierContext() else null
+        return listOf(
+            runSN4(options),
+            runSA1(options, preResolved),
+            runSA2(options, preResolved),
+            runSA3(options, preResolved),
+            runSA4(options),
+            runSA5(options, preResolved),
+            runSRPAndroidBoundary(options),
+        )
+    }
 
     suspend fun runById(id: AndroidSpikeId, options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord =
         when (id) {
             AndroidSpikeId.S_N4 -> runSN4(options)
-            AndroidSpikeId.S_A1 -> runSA1(options)
-            AndroidSpikeId.S_A2 -> runSA2(options)
-            AndroidSpikeId.S_A3 -> runSA3(options)
+            AndroidSpikeId.S_A1 -> runSA1(options, preResolved = null)
+            AndroidSpikeId.S_A2 -> runSA2(options, preResolved = null)
+            AndroidSpikeId.S_A3 -> runSA3(options, preResolved = null)
             AndroidSpikeId.S_A4 -> runSA4(options)
-            AndroidSpikeId.S_A5 -> runSA5(options)
+            AndroidSpikeId.S_A5 -> runSA5(options, preResolved = null)
             AndroidSpikeId.S_RP -> runSRPAndroidBoundary(options)
         }
+
+    private suspend fun resolveTierContext(): ResolvedTierContext {
+        val previewStatus = l1Driver.checkStatus(L1Tier.PREVIEW)
+        val stableStatus = l1Driver.checkStatus(L1Tier.STABLE)
+        val cascade = l1Driver.resolveTierCascade()
+        return ResolvedTierContext(
+            cascade = cascade,
+            previewStatus = previewStatus,
+            stableStatus = stableStatus,
+        )
+    }
+
+    private fun isSchemaArgumentFailure(outcome: L1SpikeCallOutcome): Boolean {
+        if (outcome.success) return false
+        val code = outcome.errorCode.orEmpty()
+        val msg = outcome.errorMessage.orEmpty()
+        val cls = outcome.errorClass.orEmpty()
+        return code == "-110" ||
+            code == "110" ||
+            msg.contains("-110") ||
+            msg.contains("IllegalArgumentException", ignoreCase = true) ||
+            msg.contains("Invalid arguments", ignoreCase = true) ||
+            cls.contains("InvalidRequest", ignoreCase = true)
+    }
 
     suspend fun runSN4(options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord {
         val started = clock.nowElapsedMs()
@@ -109,7 +137,13 @@ class AndroidSpikeRunner(
         )
     }
 
-    suspend fun runSA1(options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord {
+    suspend fun runSA1(options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord =
+        runSA1(options, preResolved = null)
+
+    private suspend fun runSA1(
+        options: SpikeRunOptions,
+        preResolved: ResolvedTierContext?,
+    ): SpikeRunRecord {
         val started = clock.nowElapsedMs()
         val env = envProvider.inspectEnvironment()
         val missing = ArrayList<String>()
@@ -144,10 +178,12 @@ class AndroidSpikeRunner(
             )
         }
 
-        val cascade = l1Driver.resolveTierCascade()
+        val tierCtx = preResolved ?: resolveTierContext()
+        val cascade = tierCtx.cascade
+        val resolvedTier = cascade.resolvedTier
         val template = envProvider.loadPromptTemplate("stage1.txt")
         val targetCalls = if (options.smokeMode) 3 else options.sa1Calls
-        val samples = ArrayList<JsonObject>(targetCalls + cascade.attempts.size)
+        val samples = ArrayList<JsonObject>(targetCalls + cascade.attempts.size + 1)
         for (att in cascade.attempts) {
             samples.add(
                 buildJsonObject {
@@ -163,36 +199,161 @@ class AndroidSpikeRunner(
         }
 
         var onDeviceSuccesses = 0
-        if (cascade.resolvedTier != L1Tier.NONE) {
-            for (i in 0 until targetCalls) {
-                val prompt = SpikeFixtures.stage1PromptSample(i, template)
-                val out = l1Driver.runSchemaCall("TriageV1", prompt, cascade.resolvedTier, useFlatFallback = false)
-                if (out.success && out.inferenceSource == "ON_DEVICE") {
-                    onDeviceSuccesses++
-                }
+        var schemaUsed = "TriageV1"
+        var triageV1Supported = false
+        var triageV1ProbeOutcome: L1SpikeCallOutcome? = null
+
+        if (resolvedTier != L1Tier.NONE) {
+            val probePrompt = SpikeFixtures.stage1PromptSample(0, template)
+            val probeOut = l1Driver.runSchemaCall("TriageV1", probePrompt, resolvedTier, useFlatFallback = false)
+            triageV1ProbeOutcome = probeOut
+            samples.add(
+                buildJsonObject {
+                    put("phase", "primary_schema_probe")
+                    put("schemaId", "TriageV1")
+                    put("tier", resolvedTier.name)
+                    put("success", probeOut.success)
+                    put("inferenceSource", probeOut.inferenceSource)
+                    put("latencyMs", probeOut.latencyMs)
+                    put("errorClass", probeOut.errorClass ?: "none")
+                    put("errorCode", probeOut.errorCode ?: "none")
+                    put("errorMessage", probeOut.errorMessage ?: "none")
+                    put("rootCause", probeOut.rootCause ?: "none")
+                },
+            )
+
+            if (probeOut.success && probeOut.inferenceSource == "ON_DEVICE") {
+                triageV1Supported = true
+                schemaUsed = "TriageV1"
+                onDeviceSuccesses++
                 samples.add(
                     buildJsonObject {
                         put("phase", "offline_triage")
-                        put("callIndex", i)
-                        put("success", out.success)
-                        put("inferenceSource", out.inferenceSource)
-                        put("latencyMs", out.latencyMs)
-                        put("errorClass", out.errorClass ?: "none")
-                        put("errorMessage", out.errorMessage ?: "none")
+                        put("schemaUsed", schemaUsed)
+                        put("tier", resolvedTier.name)
+                        put("callIndex", 0)
+                        put("success", probeOut.success)
+                        put("inferenceSource", probeOut.inferenceSource)
+                        put("latencyMs", probeOut.latencyMs)
+                        put("errorClass", probeOut.errorClass ?: "none")
+                        put("errorCode", probeOut.errorCode ?: "none")
+                        put("errorMessage", probeOut.errorMessage ?: "none")
                     },
                 )
+                for (i in 1 until targetCalls) {
+                    val prompt = SpikeFixtures.stage1PromptSample(i, template)
+                    val out = l1Driver.runSchemaCall("TriageV1", prompt, resolvedTier, useFlatFallback = false)
+                    if (out.success && out.inferenceSource == "ON_DEVICE") {
+                        onDeviceSuccesses++
+                    }
+                    samples.add(
+                        buildJsonObject {
+                            put("phase", "offline_triage")
+                            put("schemaUsed", schemaUsed)
+                            put("tier", resolvedTier.name)
+                            put("callIndex", i)
+                            put("success", out.success)
+                            put("inferenceSource", out.inferenceSource)
+                            put("latencyMs", out.latencyMs)
+                            put("errorClass", out.errorClass ?: "none")
+                            put("errorCode", out.errorCode ?: "none")
+                            put("errorMessage", out.errorMessage ?: "none")
+                        },
+                    )
+                }
+            } else if (isSchemaArgumentFailure(probeOut)) {
+                triageV1Supported = false
+                schemaUsed = "TriageFlatV1"
+                for (i in 0 until targetCalls) {
+                    val prompt = SpikeFixtures.stage1PromptSample(i, template)
+                    val out = l1Driver.runSchemaCall("TriageFlatV1", prompt, resolvedTier, useFlatFallback = false)
+                    if (out.success && out.inferenceSource == "ON_DEVICE") {
+                        onDeviceSuccesses++
+                    }
+                    samples.add(
+                        buildJsonObject {
+                            put("phase", "offline_triage")
+                            put("schemaUsed", schemaUsed)
+                            put("tier", resolvedTier.name)
+                            put("callIndex", i)
+                            put("success", out.success)
+                            put("inferenceSource", out.inferenceSource)
+                            put("latencyMs", out.latencyMs)
+                            put("errorClass", out.errorClass ?: "none")
+                            put("errorCode", out.errorCode ?: "none")
+                            put("errorMessage", out.errorMessage ?: "none")
+                        },
+                    )
+                }
+            } else {
+                triageV1Supported = false
+                schemaUsed = "TriageV1"
+                samples.add(
+                    buildJsonObject {
+                        put("phase", "offline_triage")
+                        put("schemaUsed", schemaUsed)
+                        put("tier", resolvedTier.name)
+                        put("callIndex", 0)
+                        put("success", probeOut.success)
+                        put("inferenceSource", probeOut.inferenceSource)
+                        put("latencyMs", probeOut.latencyMs)
+                        put("errorClass", probeOut.errorClass ?: "none")
+                        put("errorCode", probeOut.errorCode ?: "none")
+                        put("errorMessage", probeOut.errorMessage ?: "none")
+                    },
+                )
+                for (i in 1 until targetCalls) {
+                    val prompt = SpikeFixtures.stage1PromptSample(i, template)
+                    val out = l1Driver.runSchemaCall("TriageV1", prompt, resolvedTier, useFlatFallback = false)
+                    if (out.success && out.inferenceSource == "ON_DEVICE") {
+                        onDeviceSuccesses++
+                    }
+                    samples.add(
+                        buildJsonObject {
+                            put("phase", "offline_triage")
+                            put("schemaUsed", schemaUsed)
+                            put("tier", resolvedTier.name)
+                            put("callIndex", i)
+                            put("success", out.success)
+                            put("inferenceSource", out.inferenceSource)
+                            put("latencyMs", out.latencyMs)
+                            put("errorClass", out.errorClass ?: "none")
+                            put("errorCode", out.errorCode ?: "none")
+                            put("errorMessage", out.errorMessage ?: "none")
+                        },
+                    )
+                }
             }
         }
 
         val fullCountMet = !options.smokeMode && targetCalls >= 10
-        val callsPassed = cascade.resolvedTier != L1Tier.NONE && onDeviceSuccesses == targetCalls
+        val callsPassed = resolvedTier != L1Tier.NONE && onDeviceSuccesses == targetCalls
         val status = when {
-            cascade.resolvedTier == L1Tier.NONE -> SpikeStatus.FAIL
+            resolvedTier == L1Tier.NONE -> SpikeStatus.FAIL
             callsPassed && !options.smokeMode && env.airplaneModeOn -> SpikeStatus.PASS
             callsPassed -> SpikeStatus.MANUAL_REQUIRED
             else -> SpikeStatus.FAIL
         }
-        val primary = status == SpikeStatus.PASS
+        val primary = status == SpikeStatus.PASS && triageV1Supported
+
+        val metrics = linkedMapOf(
+            "resolvedTier" to JsonPrimitive(resolvedTier.name),
+            "previewStatus" to JsonPrimitive(tierCtx.previewStatus.name),
+            "stableStatus" to JsonPrimitive(tierCtx.stableStatus.name),
+            "schemaUsed" to JsonPrimitive(schemaUsed),
+            "triageV1Supported" to JsonPrimitive(triageV1Supported),
+            "onDeviceSuccesses" to JsonPrimitive(onDeviceSuccesses),
+            "totalCalls" to JsonPrimitive(targetCalls),
+            "fullCountMet" to JsonPrimitive(fullCountMet),
+            "airplaneModeOn" to JsonPrimitive(env.airplaneModeOn),
+            "onDeviceConfigClass" to JsonPrimitive(cascade.onDeviceConfigClass),
+            "onDeviceModelOptions" to JsonPrimitive(cascade.onDeviceModelOptionNames.joinToString(",")),
+        )
+        if (!triageV1Supported && triageV1ProbeOutcome != null) {
+            metrics["triageV1ProbeErrorClass"] = JsonPrimitive(triageV1ProbeOutcome.errorClass ?: "none")
+            metrics["triageV1ProbeErrorCode"] = JsonPrimitive(triageV1ProbeOutcome.errorCode ?: "none")
+            metrics["triageV1ProbeErrorMessage"] = JsonPrimitive(triageV1ProbeOutcome.errorMessage ?: "none")
+        }
 
         return SpikeRunRecord(
             spikeId = "S-A1",
@@ -203,21 +364,13 @@ class AndroidSpikeRunner(
             primaryRecommended = primary,
             executionMode = options.executionMode,
             status = status,
-            summary = "Resolved tier=${cascade.resolvedTier.name}; $onDeviceSuccesses/$targetCalls calls returned ON_DEVICE (airplaneModeOn=${env.airplaneModeOn}, smokeMode=${options.smokeMode}).",
+            summary = "Resolved tier=${resolvedTier.name} (preview=${tierCtx.previewStatus.name}, stable=${tierCtx.stableStatus.name}); schemaUsed=$schemaUsed ($onDeviceSuccesses/$targetCalls ON_DEVICE, airplaneModeOn=${env.airplaneModeOn}, smokeMode=${options.smokeMode}).",
             passCriterion = "Resolved tier recorded; Airplane Mode STABLE 10/10 with inferenceSource = ON_DEVICE (07 §1.4).",
             fallbackAction = "Disable O1/Stage 2 on Android; keep OCR, deterministic Select-row matching, and L0 only.",
             markerLocations = listOf("04 §5.2.1", "07 §1.4"),
             missingPrerequisites = emptyList(),
             environment = env,
-            metrics = linkedMapOf(
-                "resolvedTier" to JsonPrimitive(cascade.resolvedTier.name),
-                "onDeviceSuccesses" to JsonPrimitive(onDeviceSuccesses),
-                "totalCalls" to JsonPrimitive(targetCalls),
-                "fullCountMet" to JsonPrimitive(fullCountMet),
-                "airplaneModeOn" to JsonPrimitive(env.airplaneModeOn),
-                "onDeviceConfigClass" to JsonPrimitive(cascade.onDeviceConfigClass),
-                "onDeviceModelOptions" to JsonPrimitive(cascade.onDeviceModelOptionNames.joinToString(",")),
-            ),
+            metrics = metrics,
             rawSamples = samples,
             manualChecklist = listOf(
                 SpikeManualStepItem(
@@ -232,7 +385,13 @@ class AndroidSpikeRunner(
         )
     }
 
-    suspend fun runSA2(options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord {
+    suspend fun runSA2(options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord =
+        runSA2(options, preResolved = null)
+
+    private suspend fun runSA2(
+        options: SpikeRunOptions,
+        preResolved: ResolvedTierContext?,
+    ): SpikeRunRecord {
         val started = clock.nowElapsedMs()
         val env = envProvider.inspectEnvironment()
         val missing = ArrayList<String>()
@@ -263,6 +422,8 @@ class AndroidSpikeRunner(
             )
         }
 
+        val tierCtx = preResolved ?: resolveTierContext()
+        val resolvedTier = tierCtx.cascade.resolvedTier
         val callsPerSchema = if (options.smokeMode) 3 else options.sa2CallsPerSchema
         val stage1Tpl = envProvider.loadPromptTemplate("stage1.txt")
         val stage2Tpl = envProvider.loadPromptTemplate("stage2.txt")
@@ -271,59 +432,159 @@ class AndroidSpikeRunner(
 
         val samples = ArrayList<JsonObject>()
         val metrics = linkedMapOf<String, JsonPrimitive>(
+            "resolvedTier" to JsonPrimitive(resolvedTier.name),
+            "previewStatus" to JsonPrimitive(tierCtx.previewStatus.name),
+            "stableStatus" to JsonPrimitive(tierCtx.stableStatus.name),
             "callsPerSchema" to JsonPrimitive(callsPerSchema),
             "smokeMode" to JsonPrimitive(options.smokeMode),
         )
-        var allSchemasPassed = true
+        var allSchemasPassed = resolvedTier != L1Tier.NONE
         var rawJsonExposedCount = 0
         var keyOrderOkCount = 0
         var totalPrimaryCalls = 0
         var flatFallbackTested = 0
         var flatFallbackPassed = 0
+        var flatFallbackPassCalls = 0
+        var flatFallbackTotalCalls = 0
+        var textJsonFallbackTested = 0
+        var textJsonFallbackPassed = 0
+        var textJsonFallbackPassCalls = 0
+        var textJsonFallbackTotalCalls = 0
 
-        for (schemaId in PromptAndSchemaSot.PRIMARY_ON_DEVICE_SCHEMAS) {
-            var decodedOk = 0
-            var onDeviceOk = 0
-            for (i in 0 until callsPerSchema) {
-                val prompt = buildPromptForSchema(schemaId, i, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
-                val out = l1Driver.runSchemaCall(schemaId, prompt, L1Tier.STABLE, useFlatFallback = false)
-                totalPrimaryCalls++
-                if (out.success) decodedOk++
-                if (out.inferenceSource == "ON_DEVICE") onDeviceOk++
-                val expectedKeys = PromptAndSchemaSot.SCHEMA_KEYS[schemaId].orEmpty()
-                val rawText = out.rawText
-                val keyOrderOk = if (rawText != null) {
-                    rawJsonExposedCount++
-                    SpikeStats.hasExpectedKeyOrder(rawText, expectedKeys)
-                } else {
-                    false
+        if (resolvedTier != L1Tier.NONE) {
+            for (schemaId in PromptAndSchemaSot.PRIMARY_ON_DEVICE_SCHEMAS) {
+                var decodedOk = 0
+                var onDeviceOk = 0
+                for (i in 0 until callsPerSchema) {
+                    val prompt = buildPromptForSchema(schemaId, i, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
+                    val out = l1Driver.runSchemaCall(schemaId, prompt, resolvedTier, useFlatFallback = false)
+                    totalPrimaryCalls++
+                    if (out.success) decodedOk++
+                    if (out.inferenceSource == "ON_DEVICE") onDeviceOk++
+                    val expectedKeys = PromptAndSchemaSot.SCHEMA_KEYS[schemaId].orEmpty()
+                    val rawText = out.rawText
+                    val keyOrderOk = if (rawText != null) {
+                        rawJsonExposedCount++
+                        SpikeStats.hasExpectedKeyOrder(rawText, expectedKeys)
+                    } else {
+                        false
+                    }
+                    if (keyOrderOk) keyOrderOkCount++
+
+                    samples.add(
+                        buildJsonObject {
+                            put("phase", "primary_generateObject")
+                            put("schemaId", schemaId)
+                            put("tier", resolvedTier.name)
+                            put("callIndex", i)
+                            put("success", out.success)
+                            put("inferenceSource", out.inferenceSource)
+                            put("rawJsonExposed", rawText != null)
+                            put("keyOrderOk", keyOrderOk)
+                            put("latencyMs", out.latencyMs)
+                            put("errorClass", out.errorClass ?: "none")
+                            put("errorCode", out.errorCode ?: "none")
+                            put("errorMessage", out.errorMessage ?: "none")
+                            put("rootCause", out.rootCause ?: "none")
+                        },
+                    )
                 }
-                if (keyOrderOk) keyOrderOkCount++
+                metrics["${schemaId}_decoded"] = JsonPrimitive(decodedOk)
+                metrics["${schemaId}_onDevice"] = JsonPrimitive(onDeviceOk)
 
-                samples.add(
-                    buildJsonObject {
-                        put("schemaId", schemaId)
-                        put("callIndex", i)
-                        put("success", out.success)
-                        put("inferenceSource", out.inferenceSource)
-                        put("rawJsonExposed", rawText != null)
-                        put("keyOrderOk", keyOrderOk)
-                        put("latencyMs", out.latencyMs)
-                        put("errorClass", out.errorClass ?: "none")
-                    },
-                )
-            }
-            metrics["${schemaId}_decoded"] = JsonPrimitive(decodedOk)
-            metrics["${schemaId}_onDevice"] = JsonPrimitive(onDeviceOk)
-            if (decodedOk < callsPerSchema || onDeviceOk < callsPerSchema) {
-                allSchemasPassed = false
-                val flatId = PromptAndSchemaSot.FLAT_FALLBACK_SCHEMAS[schemaId]
-                if (flatId != null) {
-                    flatFallbackTested++
-                    val prompt = buildPromptForSchema(schemaId, 0, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
-                    val flatOut = l1Driver.runSchemaCall(schemaId, prompt, L1Tier.STABLE, useFlatFallback = true)
-                    if (flatOut.success) flatFallbackPassed++
-                    metrics["${flatId}_fallback_ok"] = JsonPrimitive(flatOut.success)
+                if (decodedOk < callsPerSchema || onDeviceOk < callsPerSchema) {
+                    allSchemasPassed = false
+
+                    val flatId = PromptAndSchemaSot.FLAT_FALLBACK_SCHEMAS[schemaId]
+                    if (flatId != null) {
+                        flatFallbackTested++
+                        var flatOk = 0
+                        var flatOnDevice = 0
+                        for (i in 0 until callsPerSchema) {
+                            val prompt = buildPromptForSchema(schemaId, i, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
+                            val flatOut = l1Driver.runSchemaCall(schemaId, prompt, resolvedTier, useFlatFallback = true)
+                            flatFallbackTotalCalls++
+                            if (flatOut.success) flatOk++
+                            if (flatOut.success && flatOut.inferenceSource == "ON_DEVICE") {
+                                flatOnDevice++
+                                flatFallbackPassCalls++
+                            }
+                            val flatRaw = flatOut.rawText
+                            val flatKeyOrderOk = if (flatRaw != null) {
+                                SpikeStats.hasExpectedKeyOrder(flatRaw, PromptAndSchemaSot.SCHEMA_KEYS[flatId].orEmpty())
+                            } else {
+                                false
+                            }
+                            samples.add(
+                                buildJsonObject {
+                                    put("phase", "flat_fallback")
+                                    put("sourcePrimarySchema", schemaId)
+                                    put("schemaId", flatId)
+                                    put("tier", resolvedTier.name)
+                                    put("callIndex", i)
+                                    put("success", flatOut.success)
+                                    put("inferenceSource", flatOut.inferenceSource)
+                                    put("rawJsonExposed", flatRaw != null)
+                                    put("keyOrderOk", flatKeyOrderOk)
+                                    put("latencyMs", flatOut.latencyMs)
+                                    put("errorClass", flatOut.errorClass ?: "none")
+                                    put("errorCode", flatOut.errorCode ?: "none")
+                                    put("errorMessage", flatOut.errorMessage ?: "none")
+                                    put("rootCause", flatOut.rootCause ?: "none")
+                                },
+                            )
+                        }
+                        val flatAllPassed = flatOk == callsPerSchema && flatOnDevice == callsPerSchema
+                        if (flatAllPassed) flatFallbackPassed++
+                        metrics["${flatId}_fallback_ok"] = JsonPrimitive(flatAllPassed)
+                        metrics["${schemaId}_flat_fallback_passed"] = JsonPrimitive(flatOk)
+                        metrics["${schemaId}_flat_fallback_onDevice"] = JsonPrimitive(flatOnDevice)
+                        metrics["${schemaId}_flat_fallback_total"] = JsonPrimitive(callsPerSchema)
+                    }
+
+                    textJsonFallbackTested++
+                    var textJsonOk = 0
+                    var textJsonOnDevice = 0
+                    for (i in 0 until callsPerSchema) {
+                        val prompt = buildPromptForSchema(schemaId, i, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
+                        val jsonOut = l1Driver.runTextJsonFallbackCall(schemaId, prompt, resolvedTier)
+                        textJsonFallbackTotalCalls++
+                        if (jsonOut.success) textJsonOk++
+                        if (jsonOut.success && jsonOut.inferenceSource == "ON_DEVICE") {
+                            textJsonOnDevice++
+                            textJsonFallbackPassCalls++
+                        }
+                        val jsonRaw = jsonOut.rawText?.let { SpikeStats.extractJsonObject(it) }
+                        val jsonKeyOrderOk = if (jsonRaw != null) {
+                            SpikeStats.hasExpectedKeyOrder(jsonRaw, PromptAndSchemaSot.SCHEMA_KEYS[schemaId].orEmpty())
+                        } else {
+                            false
+                        }
+                        samples.add(
+                            buildJsonObject {
+                                put("phase", "generate_content_json")
+                                put("sourcePrimarySchema", schemaId)
+                                put("schemaId", schemaId)
+                                put("tier", resolvedTier.name)
+                                put("callIndex", i)
+                                put("success", jsonOut.success)
+                                put("inferenceSource", jsonOut.inferenceSource)
+                                put("rawJsonExposed", jsonOut.rawText != null)
+                                put("keyOrderOk", jsonKeyOrderOk)
+                                put("latencyMs", jsonOut.latencyMs)
+                                put("errorClass", jsonOut.errorClass ?: "none")
+                                put("errorCode", jsonOut.errorCode ?: "none")
+                                put("errorMessage", jsonOut.errorMessage ?: "none")
+                                put("rootCause", jsonOut.rootCause ?: "none")
+                            },
+                        )
+                    }
+                    if (textJsonOk == callsPerSchema && textJsonOnDevice == callsPerSchema) {
+                        textJsonFallbackPassed++
+                    }
+                    metrics["${schemaId}_text_json_passed"] = JsonPrimitive(textJsonOk)
+                    metrics["${schemaId}_text_json_onDevice"] = JsonPrimitive(textJsonOnDevice)
+                    metrics["${schemaId}_text_json_total"] = JsonPrimitive(callsPerSchema)
                 }
             }
         }
@@ -333,11 +594,18 @@ class AndroidSpikeRunner(
         metrics["totalPrimaryCalls"] = JsonPrimitive(totalPrimaryCalls)
         metrics["flatFallbackTested"] = JsonPrimitive(flatFallbackTested)
         metrics["flatFallbackPassed"] = JsonPrimitive(flatFallbackPassed)
+        metrics["flatFallbackPassCalls"] = JsonPrimitive(flatFallbackPassCalls)
+        metrics["flatFallbackTotalCalls"] = JsonPrimitive(flatFallbackTotalCalls)
+        metrics["textJsonFallbackTested"] = JsonPrimitive(textJsonFallbackTested)
+        metrics["textJsonFallbackPassed"] = JsonPrimitive(textJsonFallbackPassed)
+        metrics["textJsonFallbackPassCalls"] = JsonPrimitive(textJsonFallbackPassCalls)
+        metrics["textJsonFallbackTotalCalls"] = JsonPrimitive(textJsonFallbackTotalCalls)
         for ((k, v) in env.pinnedVersions) {
             metrics["pinned_$k"] = JsonPrimitive(v)
         }
 
         val status = when {
+            resolvedTier == L1Tier.NONE -> SpikeStatus.FAIL
             !allSchemasPassed -> SpikeStatus.FAIL
             options.smokeMode -> SpikeStatus.MANUAL_REQUIRED
             else -> SpikeStatus.PASS
@@ -353,7 +621,7 @@ class AndroidSpikeRunner(
             primaryRecommended = primary,
             executionMode = options.executionMode,
             status = status,
-            summary = "Tested ${PromptAndSchemaSot.PRIMARY_ON_DEVICE_SCHEMAS.size} @Generable schemas x $callsPerSchema calls; allSchemasPassed=$allSchemasPassed, rawJsonExposed=$rawJsonExposedCount/$totalPrimaryCalls.",
+            summary = "Resolved tier=${resolvedTier.name}; tested ${PromptAndSchemaSot.PRIMARY_ON_DEVICE_SCHEMAS.size} @Generable schemas x $callsPerSchema calls; allSchemasPassed=$allSchemasPassed, flatFallback=$flatFallbackPassCalls/$flatFallbackTotalCalls, textJsonFallback=${textJsonPassLabel(textJsonFallbackPassCalls, textJsonFallbackTotalCalls)}.",
             passCriterion = "20/20 decode per schema, nested lists & enums accepted, inferenceSource readable, versions pinned in libs.versions.toml.",
             fallbackAction = "Use flat schemas (TriageFlatV1, VerdictFlatV1, O2PhysicalExtractFlatV1) with L0 string validation and generateContent fallback.",
             markerLocations = listOf("00 §6.2", "04 §2.1", "04 §2.2", "04 §5.2.1", "07 §1.4"),
@@ -373,7 +641,15 @@ class AndroidSpikeRunner(
         )
     }
 
-    suspend fun runSA3(options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord {
+    private fun textJsonPassLabel(passed: Int, total: Int): String = "$passed/$total"
+
+    suspend fun runSA3(options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord =
+        runSA3(options, preResolved = null)
+
+    private suspend fun runSA3(
+        options: SpikeRunOptions,
+        preResolved: ResolvedTierContext?,
+    ): SpikeRunRecord {
         val started = clock.nowElapsedMs()
         val env = envProvider.inspectEnvironment()
         val missing = ArrayList<String>()
@@ -404,6 +680,8 @@ class AndroidSpikeRunner(
             )
         }
 
+        val tierCtx = preResolved ?: resolveTierContext()
+        val resolvedTier = tierCtx.cascade.resolvedTier
         val callsPerSchema = if (options.smokeMode) 3 else options.sa3CallsPerSchema
         val stage1Tpl = envProvider.loadPromptTemplate("stage1.txt")
         val stage2Tpl = envProvider.loadPromptTemplate("stage2.txt")
@@ -411,99 +689,235 @@ class AndroidSpikeRunner(
         val o2Tpl = envProvider.loadPromptTemplate("o2.txt")
 
         val metrics = linkedMapOf<String, JsonPrimitive>(
+            "resolvedTier" to JsonPrimitive(resolvedTier.name),
+            "previewStatus" to JsonPrimitive(tierCtx.previewStatus.name),
+            "stableStatus" to JsonPrimitive(tierCtx.stableStatus.name),
             "callsPerSchema" to JsonPrimitive(callsPerSchema),
             "smokeMode" to JsonPrimitive(options.smokeMode),
         )
         val samples = ArrayList<JsonObject>()
-        var stage2Cap40P95Ms = 0.0
-        var stage2Cap30P95Ms = 0.0
-        var allCallsSucceeded = true
+        var stage2Cap40P95Ms = -1.0
+        var stage2Cap30P95Ms = -1.0
+        var allCallsSucceeded = resolvedTier != L1Tier.NONE
+        var hasZeroSuccessSchema = resolvedTier == L1Tier.NONE
+        var usedSchemaFallback = false
+        var streamSchemaId = "VerdictV1"
+        var burstSchemaId = "TriageV1"
+        var burstUsesTextJson = false
 
-        for (schemaId in PromptAndSchemaSot.PRIMARY_ON_DEVICE_SCHEMAS) {
-            val latencies = ArrayList<Double>(callsPerSchema)
-            val inputTokens = ArrayList<Double>(callsPerSchema)
-            val outputTokens = ArrayList<Double>(callsPerSchema)
-            for (i in 0 until callsPerSchema) {
-                val prompt = buildPromptForSchema(schemaId, i, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
-                val out = l1Driver.runSchemaCall(schemaId, prompt, L1Tier.STABLE)
-                if (!out.success) allCallsSucceeded = false
-                latencies.add(out.latencyMs.toDouble())
-                inputTokens.add(SpikeStats.estimateAndroidTokens(prompt.length).toDouble())
-                outputTokens.add(SpikeStats.estimateAndroidTokens(out.outputChars).toDouble())
-                samples.add(
-                    buildJsonObject {
-                        put("phase", "sequential")
-                        put("schemaId", schemaId)
-                        put("callIndex", i)
-                        put("success", out.success)
-                        put("latencyMs", out.latencyMs)
-                        put("inputEstTokens", SpikeStats.estimateAndroidTokens(prompt.length))
-                        put("outputChars", out.outputChars)
-                        put("outputEstTokens", SpikeStats.estimateAndroidTokens(out.outputChars))
-                        put("errorClass", out.errorClass ?: "none")
-                        put("errorCode", out.errorCode ?: "none")
-                        put("errorMessage", out.errorMessage?.take(120) ?: "none")
-                    },
+        if (resolvedTier == L1Tier.NONE) {
+            for (primarySchemaId in PromptAndSchemaSot.PRIMARY_ON_DEVICE_SCHEMAS) {
+                metrics["${primarySchemaId}_measured_schema_id"] = JsonPrimitive(primarySchemaId)
+                metrics["${primarySchemaId}_measurement_mode"] = JsonPrimitive("none")
+                metrics["${primarySchemaId}_success_count"] = JsonPrimitive(0)
+                metrics["${primarySchemaId}_total_calls"] = JsonPrimitive(callsPerSchema)
+                metrics["${primarySchemaId}_p50_ms"] = JsonPrimitive(-1.0)
+                metrics["${primarySchemaId}_p95_ms"] = JsonPrimitive(-1.0)
+                metrics["${primarySchemaId}_p99_ms"] = JsonPrimitive(-1.0)
+                metrics["${primarySchemaId}_t_session_est_ms"] = JsonPrimitive(-1.0)
+                metrics["${primarySchemaId}_max_in_est_tokens"] = JsonPrimitive(0)
+                metrics["${primarySchemaId}_recommended_max_output_tokens"] = JsonPrimitive(-1)
+                metrics["${primarySchemaId}_recommended_l1_deadline_ms"] = JsonPrimitive(-1L)
+            }
+        } else {
+            for (primarySchemaId in PromptAndSchemaSot.PRIMARY_ON_DEVICE_SCHEMAS) {
+                val latencies = ArrayList<Double>(callsPerSchema)
+                val inputTokens = ArrayList<Double>(callsPerSchema)
+                val outputTokens = ArrayList<Double>(callsPerSchema)
+
+                val prompt0 = buildPromptForSchema(primarySchemaId, 0, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
+                val firstOut = l1Driver.runSchemaCall(primarySchemaId, prompt0, resolvedTier, useFlatFallback = false)
+
+                var measuredSchemaId = primarySchemaId
+                var measurementMode = "generateObject"
+                var activeCall0: L1SpikeCallOutcome = firstOut
+
+                if (!firstOut.success && isSchemaArgumentFailure(firstOut)) {
+                    usedSchemaFallback = true
+                    samples.add(
+                        buildJsonObject {
+                            put("phase", "primary_probe_failed")
+                            put("schemaId", primarySchemaId)
+                            put("measuredSchemaId", primarySchemaId)
+                            put("measurementMode", "generateObject")
+                            put("tier", resolvedTier.name)
+                            put("callIndex", 0)
+                            put("success", false)
+                            put("latencyMs", firstOut.latencyMs)
+                            put("inputEstTokens", SpikeStats.estimateAndroidTokens(prompt0.length))
+                            put("outputChars", firstOut.outputChars)
+                            put("outputEstTokens", SpikeStats.estimateAndroidTokens(firstOut.outputChars))
+                            put("errorClass", firstOut.errorClass ?: "none")
+                            put("errorCode", firstOut.errorCode ?: "none")
+                            put("errorMessage", firstOut.errorMessage?.take(120) ?: "none")
+                        },
+                    )
+                    val flatId = PromptAndSchemaSot.FLAT_FALLBACK_SCHEMAS[primarySchemaId]
+                    if (flatId != null) {
+                        val flatOut0 = l1Driver.runSchemaCall(flatId, prompt0, resolvedTier, useFlatFallback = false)
+                        if (flatOut0.success || !isSchemaArgumentFailure(flatOut0)) {
+                            measuredSchemaId = flatId
+                            measurementMode = "generateObject_flat_fallback"
+                            activeCall0 = flatOut0
+                        } else {
+                            samples.add(
+                                buildJsonObject {
+                                    put("phase", "flat_probe_failed")
+                                    put("schemaId", primarySchemaId)
+                                    put("measuredSchemaId", flatId)
+                                    put("measurementMode", "generateObject_flat_fallback")
+                                    put("tier", resolvedTier.name)
+                                    put("callIndex", 0)
+                                    put("success", false)
+                                    put("latencyMs", flatOut0.latencyMs)
+                                    put("inputEstTokens", SpikeStats.estimateAndroidTokens(prompt0.length))
+                                    put("outputChars", flatOut0.outputChars)
+                                    put("outputEstTokens", SpikeStats.estimateAndroidTokens(flatOut0.outputChars))
+                                    put("errorClass", flatOut0.errorClass ?: "none")
+                                    put("errorCode", flatOut0.errorCode ?: "none")
+                                    put("errorMessage", flatOut0.errorMessage?.take(120) ?: "none")
+                                },
+                            )
+                            measuredSchemaId = "${primarySchemaId}_text_json"
+                            measurementMode = "generateContent_json"
+                            activeCall0 = l1Driver.runTextJsonFallbackCall(primarySchemaId, prompt0, resolvedTier)
+                        }
+                    } else {
+                        measuredSchemaId = "${primarySchemaId}_text_json"
+                        measurementMode = "generateContent_json"
+                        activeCall0 = l1Driver.runTextJsonFallbackCall(primarySchemaId, prompt0, resolvedTier)
+                    }
+                }
+
+                if (primarySchemaId == "VerdictV1" && measurementMode == "generateObject_flat_fallback") {
+                    streamSchemaId = measuredSchemaId
+                }
+                if (primarySchemaId == "TriageV1") {
+                    if (measurementMode == "generateObject_flat_fallback") {
+                        burstSchemaId = measuredSchemaId
+                    } else if (measurementMode == "generateContent_json") {
+                        burstSchemaId = "TriageV1"
+                        burstUsesTextJson = true
+                    }
+                }
+
+                for (i in 0 until callsPerSchema) {
+                    val prompt = if (i == 0) prompt0 else buildPromptForSchema(primarySchemaId, i, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
+                    val out = if (i == 0) {
+                        activeCall0
+                    } else if (measurementMode == "generateContent_json") {
+                        l1Driver.runTextJsonFallbackCall(primarySchemaId, prompt, resolvedTier)
+                    } else {
+                        l1Driver.runSchemaCall(measuredSchemaId, prompt, resolvedTier, useFlatFallback = false)
+                    }
+
+                    if (out.success) {
+                        latencies.add(out.latencyMs.toDouble())
+                        inputTokens.add(SpikeStats.estimateAndroidTokens(prompt.length).toDouble())
+                        outputTokens.add(SpikeStats.estimateAndroidTokens(out.outputChars).toDouble())
+                    } else {
+                        allCallsSucceeded = false
+                    }
+
+                    samples.add(
+                        buildJsonObject {
+                            put("phase", "sequential")
+                            put("schemaId", primarySchemaId)
+                            put("measuredSchemaId", measuredSchemaId)
+                            put("measurementMode", measurementMode)
+                            put("tier", resolvedTier.name)
+                            put("callIndex", i)
+                            put("success", out.success)
+                            put("latencyMs", out.latencyMs)
+                            put("inputEstTokens", SpikeStats.estimateAndroidTokens(prompt.length))
+                            put("outputChars", out.outputChars)
+                            put("outputEstTokens", SpikeStats.estimateAndroidTokens(out.outputChars))
+                            put("errorClass", out.errorClass ?: "none")
+                            put("errorCode", out.errorCode ?: "none")
+                            put("errorMessage", out.errorMessage?.take(120) ?: "none")
+                        },
+                    )
+                }
+
+                val successCount = latencies.size
+                if (successCount == 0) {
+                    hasZeroSuccessSchema = true
+                }
+                val p50 = if (successCount == 0) -1.0 else SpikeStats.round2(SpikeStats.percentile(latencies, 0.50))
+                val p95 = if (successCount == 0) -1.0 else SpikeStats.round2(SpikeStats.percentile(latencies, 0.95))
+                val p99 = if (successCount == 0) -1.0 else SpikeStats.round2(SpikeStats.percentile(latencies, 0.99))
+                val tailMedian = if (latencies.size > 1) SpikeStats.median(latencies.drop(1)) else latencies.firstOrNull() ?: 0.0
+                val tSessionEst = if (successCount == 0) -1.0 else SpikeStats.round2(maxOf(0.0, latencies.first() - tailMedian))
+                val p95OutTok = if (successCount == 0) 0.0 else SpikeStats.percentile(outputTokens, 0.95)
+                val maxInTok = if (successCount == 0) 0 else (inputTokens.maxOrNull() ?: 0.0).toInt()
+                val recommendedOutCap = if (successCount == 0) -1 else SpikeStats.computeAndroidOutputCap(p95OutTok)
+                val recommendedDeadlineMs = if (successCount == 0) -1L else SpikeStats.computeAndroidDeadlineMs(SpikeStats.percentile(latencies, 0.99))
+
+                metrics["${primarySchemaId}_measured_schema_id"] = JsonPrimitive(measuredSchemaId)
+                metrics["${primarySchemaId}_measurement_mode"] = JsonPrimitive(measurementMode)
+                metrics["${primarySchemaId}_success_count"] = JsonPrimitive(successCount)
+                metrics["${primarySchemaId}_total_calls"] = JsonPrimitive(callsPerSchema)
+                metrics["${primarySchemaId}_p50_ms"] = JsonPrimitive(p50)
+                metrics["${primarySchemaId}_p95_ms"] = JsonPrimitive(p95)
+                metrics["${primarySchemaId}_p99_ms"] = JsonPrimitive(p99)
+                metrics["${primarySchemaId}_t_session_est_ms"] = JsonPrimitive(tSessionEst)
+                metrics["${primarySchemaId}_max_in_est_tokens"] = JsonPrimitive(maxInTok)
+                metrics["${primarySchemaId}_recommended_max_output_tokens"] = JsonPrimitive(recommendedOutCap)
+                metrics["${primarySchemaId}_recommended_l1_deadline_ms"] = JsonPrimitive(recommendedDeadlineMs)
+
+                if (primarySchemaId == "VerdictV1") stage2Cap40P95Ms = p95
+                if (primarySchemaId == "VerdictV1_cap30") stage2Cap30P95Ms = p95
+            }
+
+            // Optional streaming prefill probe for t_prefill / t_decode split on resolvedTier
+            val streamSample = l1Driver.measureStreamingFirstToken(
+                streamSchemaId,
+                buildPromptForSchema("VerdictV1", 0, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl),
+                resolvedTier,
+            )
+            if (streamSample != null) {
+                metrics["stream_t_prefill_ms"] = JsonPrimitive(streamSample.timeToFirstTokenMs)
+                metrics["stream_total_ms"] = JsonPrimitive(streamSample.totalMs)
+                metrics["stream_decode_ms"] = JsonPrimitive(
+                    if (streamSample.timeToFirstTokenMs < 0L) -1L else maxOf(0L, streamSample.totalMs - streamSample.timeToFirstTokenMs),
                 )
             }
-            val p50 = SpikeStats.percentile(latencies, 0.50)
-            val p95 = SpikeStats.percentile(latencies, 0.95)
-            val p99 = SpikeStats.percentile(latencies, 0.99)
-            val tailMedian = if (latencies.size > 1) SpikeStats.median(latencies.drop(1)) else latencies.firstOrNull() ?: 0.0
-            val tSessionEst = maxOf(0.0, (latencies.firstOrNull() ?: 0.0) - tailMedian)
-            val p95OutTok = SpikeStats.percentile(outputTokens, 0.95)
-            val maxInTok = inputTokens.maxOrNull() ?: 0.0
-            val recommendedOutCap = SpikeStats.computeAndroidOutputCap(p95OutTok)
-            val recommendedDeadlineMs = SpikeStats.computeAndroidDeadlineMs(p99)
 
-            metrics["${schemaId}_p50_ms"] = JsonPrimitive(SpikeStats.round2(p50))
-            metrics["${schemaId}_p95_ms"] = JsonPrimitive(SpikeStats.round2(p95))
-            metrics["${schemaId}_p99_ms"] = JsonPrimitive(SpikeStats.round2(p99))
-            metrics["${schemaId}_t_session_est_ms"] = JsonPrimitive(SpikeStats.round2(tSessionEst))
-            metrics["${schemaId}_max_in_est_tokens"] = JsonPrimitive(maxInTok.toInt())
-            metrics["${schemaId}_recommended_max_output_tokens"] = JsonPrimitive(recommendedOutCap)
-            metrics["${schemaId}_recommended_l1_deadline_ms"] = JsonPrimitive(recommendedDeadlineMs)
-
-            if (schemaId == "VerdictV1") stage2Cap40P95Ms = p95
-            if (schemaId == "VerdictV1_cap30") stage2Cap30P95Ms = p95
-        }
-
-        // Optional streaming prefill probe for t_prefill / t_decode split
-        val streamSample = l1Driver.measureStreamingFirstToken(
-            "VerdictV1",
-            buildPromptForSchema("VerdictV1", 0, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl),
-            L1Tier.STABLE,
-        )
-        if (streamSample != null) {
-            metrics["stream_t_prefill_ms"] = JsonPrimitive(streamSample.timeToFirstTokenMs)
-            metrics["stream_total_ms"] = JsonPrimitive(streamSample.totalMs)
-            metrics["stream_decode_ms"] = JsonPrimitive(maxOf(0L, streamSample.totalMs - streamSample.timeToFirstTokenMs))
-        }
-
-        // Optional 200-call quota burst
-        val observedQuotaCodes = LinkedHashSet<String>()
-        if (options.includeQuotaBurst) {
-            val burstPrompt = SpikeFixtures.stage1PromptSample(10, stage1Tpl)
-            for (b in 0 until options.sa3BurstCalls) {
-                val out = l1Driver.runSchemaCall("TriageV1", burstPrompt, L1Tier.STABLE)
-                if (!out.success) {
-                    observedQuotaCodes.add("${out.errorClass ?: "Err"}:${out.errorCode ?: out.errorMessage ?: "unknown"}")
+            // Optional 200-call quota burst on resolvedTier
+            val observedQuotaCodes = LinkedHashSet<String>()
+            if (options.includeQuotaBurst) {
+                val burstPrompt = SpikeFixtures.stage1PromptSample(10, stage1Tpl)
+                for (b in 0 until options.sa3BurstCalls) {
+                    val out = if (burstUsesTextJson) {
+                        l1Driver.runTextJsonFallbackCall(burstSchemaId, burstPrompt, resolvedTier)
+                    } else {
+                        l1Driver.runSchemaCall(burstSchemaId, burstPrompt, resolvedTier, useFlatFallback = false)
+                    }
+                    if (!out.success) {
+                        observedQuotaCodes.add("${out.errorClass ?: "Err"}:${out.errorCode ?: out.errorMessage ?: "unknown"}")
+                    }
                 }
+                metrics["quotaBurstCalls"] = JsonPrimitive(options.sa3BurstCalls)
+                metrics["quotaBurstSchemaId"] = JsonPrimitive(burstSchemaId)
+                metrics["observedQuotaCodes"] = JsonPrimitive(observedQuotaCodes.joinToString("; ").ifEmpty { "none_triggered" })
             }
-            metrics["quotaBurstCalls"] = JsonPrimitive(options.sa3BurstCalls)
-            metrics["observedQuotaCodes"] = JsonPrimitive(observedQuotaCodes.joinToString("; ").ifEmpty { "none_triggered" })
         }
 
-        val reasoningCapRecommended = if (stage2Cap40P95Ms > 10_000.0) 30 else 40
+        val reasoningCapRecommended = when {
+            stage2Cap40P95Ms < 0.0 -> -1
+            stage2Cap40P95Ms > 10_000.0 -> 30
+            else -> 40
+        }
         metrics["recommended_reasoning_word_cap"] = JsonPrimitive(reasoningCapRecommended)
+        metrics["usedSchemaFallback"] = JsonPrimitive(usedSchemaFallback)
 
         val status = when {
-            !allCallsSucceeded -> SpikeStatus.FAIL
+            resolvedTier == L1Tier.NONE || hasZeroSuccessSchema || !allCallsSucceeded || stage2Cap40P95Ms < 0.0 -> SpikeStatus.FAIL
             stage2Cap40P95Ms > 10_000.0 -> SpikeStatus.FAIL
             options.smokeMode || !options.includeQuotaBurst -> SpikeStatus.MANUAL_REQUIRED
             else -> SpikeStatus.PASS
         }
-        val primary = status == SpikeStatus.PASS && reasoningCapRecommended == 40
+        val primary = status == SpikeStatus.PASS && reasoningCapRecommended == 40 && !usedSchemaFallback
 
         return SpikeRunRecord(
             spikeId = "S-A3",
@@ -514,7 +928,7 @@ class AndroidSpikeRunner(
             primaryRecommended = primary,
             executionMode = options.executionMode,
             status = status,
-            summary = "VerdictV1 p95=${SpikeStats.round2(stage2Cap40P95Ms)} ms (cap30 p95=${SpikeStats.round2(stage2Cap30P95Ms)} ms); recommended reasoning_word_cap=$reasoningCapRecommended.",
+            summary = "Resolved tier=${resolvedTier.name}; VerdictV1 p95=$stage2Cap40P95Ms ms (cap30 p95=$stage2Cap30P95Ms ms); recommended reasoning_word_cap=$reasoningCapRecommended; usedSchemaFallback=$usedSchemaFallback.",
             passCriterion = "Stage 2 p95 <= 10 s; output caps computed; l1_deadline_ms = max(30000, 2*p99); quota codes recorded.",
             fallbackAction = "If p95 > 10 s, switch to reasoning_word_cap = 30 before R1-E or on-demand Stage 2; treat non-BUSY quota errors as long-term.",
             markerLocations = listOf("04 §1.3", "04 §1.4", "04 §1.5", "07 §1.4"),
@@ -572,7 +986,7 @@ class AndroidSpikeRunner(
                 O2PhotoCategory.CLEAN_TABLE -> {
                     if (res.gate.accepted) {
                         cleanAccepted++
-                        if (res.evidenceString == tc.expectedEvidenceString) {
+                        if (norm(res.evidenceString).text == norm(tc.expectedEvidenceString).text) {
                             cleanCorrect++
                         }
                     } else {
@@ -666,7 +1080,13 @@ class AndroidSpikeRunner(
         )
     }
 
-    suspend fun runSA5(options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord {
+    suspend fun runSA5(options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord =
+        runSA5(options, preResolved = null)
+
+    private suspend fun runSA5(
+        options: SpikeRunOptions,
+        preResolved: ResolvedTierContext?,
+    ): SpikeRunRecord {
         val started = clock.nowElapsedMs()
         val env = envProvider.inspectEnvironment()
         val classAudit = l1Driver.inspectLinkedFirebaseClasses()
@@ -677,20 +1097,26 @@ class AndroidSpikeRunner(
 
         val netBefore = envProvider.readUidNetworkBytes()
         val aiReady = env.firebaseAppInitialized
+        var tierCtx: ResolvedTierContext? = null
         var l1CallOutcome: L1SpikeCallOutcome? = null
         if (aiReady) {
-            val stage1Tpl = envProvider.loadPromptTemplate("stage1.txt")
-            val prompt = SpikeFixtures.stage1PromptSample(10, stage1Tpl)
-            l1CallOutcome = l1Driver.runSchemaCall("TriageFlatV1", prompt, L1Tier.STABLE)
+            tierCtx = preResolved ?: resolveTierContext()
+            val resolvedTier = tierCtx.cascade.resolvedTier
+            if (resolvedTier != L1Tier.NONE) {
+                val stage1Tpl = envProvider.loadPromptTemplate("stage1.txt")
+                val prompt = SpikeFixtures.stage1PromptSample(10, stage1Tpl)
+                l1CallOutcome = l1Driver.runSchemaCall("TriageFlatV1", prompt, resolvedTier, useFlatFallback = false)
+            }
         }
         val netAfter = envProvider.readUidNetworkBytes()
         val txDelta = if (netBefore != null && netAfter != null) netAfter.uidTxBytes - netBefore.uidTxBytes else -1L
         val rxDelta = if (netBefore != null && netAfter != null) netAfter.uidRxBytes - netBefore.uidRxBytes else -1L
         val zeroTrafficDuringRun = (txDelta == 0L && rxDelta == 0L) || (netBefore == null && options.executionMode == ExecutionMode.MOCKED_CONTRACT_TEST)
 
+        val resolvedTier = tierCtx?.cascade?.resolvedTier ?: L1Tier.NONE
         val noForbiddenClasses = classAudit.forbiddenNetworkClassesFound.isEmpty() && classAudit.debugClassesFound.isEmpty()
         val ftsOk = ftsOutcome.success && ftsOutcome.queriesMatched == queries.size
-        val l1Ok = l1CallOutcome?.let { it.success && it.inferenceSource == "ON_DEVICE" } == true
+        val l1Ok = resolvedTier != L1Tier.NONE && l1CallOutcome?.let { it.success && it.inferenceSource == "ON_DEVICE" } == true
 
         val status = when {
             !noForbiddenClasses || !ftsOk || !coreL0Smoke.ok -> SpikeStatus.FAIL
@@ -702,6 +1128,12 @@ class AndroidSpikeRunner(
         val missing = ArrayList<String>()
         if (!aiReady) missing.add("FirebaseApp not initialized (missing local google-services.json for ONLY_ON_DEVICE call)")
 
+        val l1ErrorSummary = when {
+            !aiReady -> "none"
+            resolvedTier == L1Tier.NONE -> "No on-device tier resolved (PREVIEW and STABLE unavailable)"
+            else -> l1CallOutcome?.errorMessage ?: "none"
+        }
+
         return SpikeRunRecord(
             spikeId = "S-A5",
             title = "Android bundledSample Zero-Network Contract & Room @Fts4",
@@ -711,13 +1143,16 @@ class AndroidSpikeRunner(
             primaryRecommended = status == SpikeStatus.PASS,
             executionMode = options.executionMode,
             status = status,
-            summary = "coreL0=${coreL0Smoke.ok}, forbiddenClasses=${classAudit.forbiddenNetworkClassesFound.size}, debugClasses=${classAudit.debugClassesFound.size}, fts4=${ftsOutcome.queriesMatched}/${queries.size}, l1OnDevice=$l1Ok, netDeltaTx=$txDelta, netDeltaRx=$rxDelta.",
+            summary = "resolvedTier=${resolvedTier.name}, coreL0=${coreL0Smoke.ok}, forbiddenClasses=${classAudit.forbiddenNetworkClassesFound.size}, debugClasses=${classAudit.debugClassesFound.size}, fts4=${ftsOutcome.queriesMatched}/${queries.size}, l1OnDevice=$l1Ok, netDeltaTx=$txDelta, netDeltaRx=$rxDelta.",
             passCriterion = "ONLY_ON_DEVICE call succeeds offline without App Check/Auth; zero outbound network bytes/classes; Room @Fts4 returns 20/20 query matches.",
             fallbackAction = "Any outbound connection is a blocking defect; FTS4 failure falls back to BM25 over plain Room table in memory.",
             markerLocations = listOf("00 §5 D-18", "04 §5.2.3", "06 §3.1", "06 §3.2", "07 §1.4"),
             missingPrerequisites = missing,
             environment = env,
             metrics = linkedMapOf(
+                "resolvedTier" to JsonPrimitive(resolvedTier.name),
+                "previewStatus" to JsonPrimitive((tierCtx?.previewStatus ?: OnDeviceAvailability.UNAVAILABLE).name),
+                "stableStatus" to JsonPrimitive((tierCtx?.stableStatus ?: OnDeviceAvailability.UNAVAILABLE).name),
                 "coreL0SsotOk" to JsonPrimitive(coreL0Smoke.ok),
                 "promptCountVerified" to JsonPrimitive(coreL0Smoke.promptCount),
                 "forbiddenNetworkClassCount" to JsonPrimitive(classAudit.forbiddenNetworkClassesFound.size),
@@ -731,10 +1166,11 @@ class AndroidSpikeRunner(
             ),
             rawSamples = listOf(
                 buildJsonObject {
+                    put("resolvedTier", resolvedTier.name)
                     put("forbiddenNetworkClasses", classAudit.forbiddenNetworkClassesFound.joinToString(","))
                     put("debugClasses", classAudit.debugClassesFound.joinToString(","))
                     put("ftsError", ftsOutcome.errorMessage ?: "none")
-                    put("l1Error", l1CallOutcome?.errorMessage ?: "none")
+                    put("l1Error", l1ErrorSummary)
                     put("coreL0Detail", coreL0Smoke.detail)
                 },
             ),
@@ -845,6 +1281,12 @@ class AndroidSpikeRunner(
         }
         return true
     }
+
+    private data class ResolvedTierContext(
+        val cascade: TierCascadeProbeResult,
+        val previewStatus: OnDeviceAvailability,
+        val stableStatus: OnDeviceAvailability,
+    )
 
     private data class CoreL0SmokeOutcome(
         val ok: Boolean,

@@ -41,6 +41,7 @@ data class L1SpikeCallOutcome(
     val errorClass: String?,
     val errorCode: String?,
     val errorMessage: String?,
+    val rootCause: String? = null,
 )
 
 data class L1StreamTimingOutcome(
@@ -75,6 +76,12 @@ interface L1SpikeDriver {
         prompt: String,
         tier: L1Tier = L1Tier.STABLE,
         useFlatFallback: Boolean = false,
+    ): L1SpikeCallOutcome
+
+    suspend fun runTextJsonFallbackCall(
+        schemaId: String,
+        prompt: String,
+        tier: L1Tier = L1Tier.STABLE,
     ): L1SpikeCallOutcome
 
     suspend fun measureStreamingFirstToken(

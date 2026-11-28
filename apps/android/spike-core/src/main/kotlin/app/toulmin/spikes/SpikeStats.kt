@@ -167,4 +167,113 @@ object SpikeStats {
         val actual = extractTopLevelJsonKeys(rawJson) ?: return false
         return actual == expectedKeys
     }
+
+    /**
+     * Deterministic text-JSON extractor (`04` §3.6.4 / §5.3) with zero regexes:
+     * extracts the first ```json fenced block or balanced `{ ... }` object and strips
+     * trailing commas before `}` or `]`.
+     */
+    fun extractJsonObject(rawText: String): String? {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return null
+
+        val candidate = extractFencedBlock(trimmed) ?: trimmed
+        val balanced = extractFirstBalancedObject(candidate) ?: return null
+        return stripTrailingCommas(balanced)
+    }
+
+    private fun extractFencedBlock(text: String): String? {
+        var searchFrom = 0
+        while (searchFrom < text.length) {
+            val fenceStart = text.indexOf("```", searchFrom)
+            if (fenceStart < 0) return null
+            val lineEnd = text.indexOf('\n', fenceStart + 3)
+            if (lineEnd < 0) return null
+            val fenceClose = text.indexOf("```", lineEnd + 1)
+            if (fenceClose < 0) {
+                return text.substring(lineEnd + 1).trim()
+            }
+            val inner = text.substring(lineEnd + 1, fenceClose).trim()
+            if (inner.contains('{')) return inner
+            searchFrom = fenceClose + 3
+        }
+        return null
+    }
+
+    private fun extractFirstBalancedObject(text: String): String? {
+        val n = text.length
+        var start = -1
+        var depth = 0
+        var inString = false
+        var i = 0
+        while (i < n) {
+            val ch = text[i]
+            if (inString) {
+                if (ch == '\\') {
+                    i += 2
+                    continue
+                }
+                if (ch == '"') {
+                    inString = false
+                }
+                i++
+                continue
+            }
+            when (ch) {
+                '"' -> if (start >= 0) inString = true
+                '{' -> {
+                    if (start < 0) start = i
+                    depth++
+                }
+                '}' -> if (start >= 0) {
+                    depth--
+                    if (depth == 0) {
+                        return text.substring(start, i + 1)
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun stripTrailingCommas(jsonText: String): String {
+        val n = jsonText.length
+        val out = StringBuilder(n)
+        var inString = false
+        var i = 0
+        while (i < n) {
+            val ch = jsonText[i]
+            if (inString) {
+                out.append(ch)
+                if (ch == '\\' && i + 1 < n) {
+                    out.append(jsonText[i + 1])
+                    i += 2
+                    continue
+                }
+                if (ch == '"') {
+                    inString = false
+                }
+                i++
+                continue
+            }
+            if (ch == '"') {
+                inString = true
+                out.append(ch)
+                i++
+                continue
+            }
+            if (ch == ',') {
+                var j = i + 1
+                while (j < n && jsonText[j].isWhitespace()) j++
+                if (j < n && (jsonText[j] == '}' || jsonText[j] == ']')) {
+                    i++
+                    continue
+                }
+            }
+            out.append(ch)
+            i++
+        }
+        return out.toString()
+    }
 }

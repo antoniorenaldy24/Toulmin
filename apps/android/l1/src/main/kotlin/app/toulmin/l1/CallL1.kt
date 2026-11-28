@@ -43,6 +43,7 @@ data class L1CallResult<T>(
     val errorClass: String? = null,
     val errorCode: String? = null,
     val errorMessage: String? = null,
+    val rootCause: String? = null,
 )
 
 @OptIn(PublicPreviewAPI::class)
@@ -114,6 +115,7 @@ object CallL1 {
                     L1CallResult(data, rawText, src, elapsed, null)
                 },
                 onFailure = { e ->
+                    val root = generateSequence(e.cause) { it.cause }.lastOrNull()
                     L1CallResult(
                         data = null,
                         rawText = null,
@@ -123,6 +125,7 @@ object CallL1 {
                         errorClass = e.javaClass.name,
                         errorCode = extractNumericCode(e.message),
                         errorMessage = e.message,
+                        rootCause = root?.let { "${it.javaClass.name}: ${it.message}" },
                     )
                 },
             )
@@ -133,30 +136,35 @@ object CallL1 {
         }
     }
 
-    private fun extractNumericCode(message: String?): String? {
+    internal fun extractNumericCode(message: String?): String? {
         if (message.isNullOrBlank()) return null
         val lower = message.lowercase()
-        val markers = listOf("code=", "code:", "code ", "status=", "status:", "status ", "error ", "error:", "#")
+        val markers = listOf("errorcode ", "errorcode:", "code=", "code:", "code ", "status=", "status:", "status ", "error ", "error:", "#")
         for (m in markers) {
             val idx = lower.indexOf(m)
             if (idx >= 0) {
                 var pos = idx + m.length
                 while (pos < message.length && message[pos] == ' ') pos++
-                val digits = message.substring(pos).takeWhile { it in '0'..'9' }
-                if (digits.length in 3..5) return digits
+                val hasMinus = pos < message.length && message[pos] == '-'
+                val digitStart = if (hasMinus) pos + 1 else pos
+                val digits = message.substring(digitStart).takeWhile { it in '0'..'9' }
+                if (digits.length in 3..5) return if (hasMinus) "-$digits" else digits
             }
         }
-        // Fallback: standalone 3..4 digit integer token bounded by non-alphanumeric boundaries
+        // Fallback: standalone 3..4 digit integer token (with optional '-') bounded by non-alphanumeric boundaries
         var i = 0
         while (i < message.length) {
             if (message[i] in '0'..'9') {
                 val start = i
                 while (i < message.length && message[i] in '0'..'9') i++
-                val prevOk = start == 0 || !message[start - 1].isLetterOrDigit()
+                val hasMinus = start > 0 && message[start - 1] == '-' &&
+                    (start - 1 == 0 || !message[start - 2].isLetterOrDigit())
+                val prevOk = hasMinus || start == 0 || !message[start - 1].isLetterOrDigit()
                 val nextOk = i == message.length || !message[i].isLetterOrDigit()
                 val len = i - start
                 if (prevOk && nextOk && len in 3..4) {
-                    return message.substring(start, i)
+                    val token = message.substring(start, i)
+                    return if (hasMinus) "-$token" else token
                 }
             } else {
                 i++

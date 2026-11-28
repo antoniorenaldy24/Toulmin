@@ -88,6 +88,7 @@ class AndroidModuleBoundaryTest {
         assertTrue(manifest.contains("""android:allowBackup="false""""))
         assertTrue(manifest.contains("""android:dataExtractionRules="@xml/data_extraction_rules""""))
         assertTrue(manifest.contains("""android:fullBackupContent="@xml/backup_rules""""))
+        assertTrue(manifest.contains("""android:launchMode="singleTop""""))
     }
 
     @Test

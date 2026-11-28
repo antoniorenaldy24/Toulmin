@@ -1,6 +1,7 @@
 package app.toulmin.spikes
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -56,21 +57,48 @@ class AndroidSpikeOrchestrationTest {
     private class FakeL1Driver(
         private val firebaseReady: Boolean = true,
         private val resolvedTier: L1Tier = L1Tier.STABLE,
+        private val previewStatus: OnDeviceAvailability = if (resolvedTier == L1Tier.PREVIEW) OnDeviceAvailability.AVAILABLE else OnDeviceAvailability.UNAVAILABLE,
+        private val stableStatus: OnDeviceAvailability = if (resolvedTier == L1Tier.STABLE) OnDeviceAvailability.AVAILABLE else OnDeviceAvailability.UNAVAILABLE,
         private val rawJsonExposed: Boolean = true,
         private val stage2LatencyMs: Long = 120L,
         private val baseModelName: String? = "gemini-nano-v4",
+        private val failPrimaryWithMinus110: Set<String> = emptySet(),
+        private val failAllCalls: Boolean = false,
+        private val customLatencyOverride: ((schemaId: String, callNumber: Int) -> Pair<Boolean, Long>)? = null,
+        private val flatFallbackSucceeds: Boolean = true,
+        private val textJsonFallbackSucceeds: Boolean = true,
     ) : L1SpikeDriver {
+        val recordedCalls = ArrayList<Triple<String, L1Tier, String>>()
+        private val schemaCallCounter = HashMap<String, Int>()
+
         override fun isFirebaseInitialized(): Boolean = firebaseReady
 
-        override suspend fun checkStatus(tier: L1Tier): OnDeviceAvailability =
-            if (resolvedTier == L1Tier.NONE) OnDeviceAvailability.UNAVAILABLE else OnDeviceAvailability.AVAILABLE
+        override suspend fun checkStatus(tier: L1Tier): OnDeviceAvailability = when (tier) {
+            L1Tier.PREVIEW -> previewStatus
+            L1Tier.STABLE -> stableStatus
+            L1Tier.NONE -> OnDeviceAvailability.UNAVAILABLE
+        }
 
         override suspend fun resolveTierCascade(): TierCascadeProbeResult =
             TierCascadeProbeResult(
                 resolvedTier = resolvedTier,
                 attempts = listOf(
-                    TierAttemptRecord(L1Tier.PREVIEW, false, "NONE", "AICoreException", "606", 15L),
-                    TierAttemptRecord(L1Tier.STABLE, resolvedTier == L1Tier.STABLE, "ON_DEVICE", null, null, 20L),
+                    TierAttemptRecord(
+                        L1Tier.PREVIEW,
+                        resolvedTier == L1Tier.PREVIEW,
+                        if (resolvedTier == L1Tier.PREVIEW) "ON_DEVICE" else "NONE",
+                        if (resolvedTier == L1Tier.PREVIEW) null else "AICoreException",
+                        if (resolvedTier == L1Tier.PREVIEW) null else "606",
+                        15L,
+                    ),
+                    TierAttemptRecord(
+                        L1Tier.STABLE,
+                        resolvedTier == L1Tier.STABLE,
+                        if (resolvedTier == L1Tier.STABLE) "ON_DEVICE" else "NONE",
+                        if (resolvedTier == L1Tier.STABLE) null else "FirebaseAIOnDeviceNotAvailableException",
+                        if (resolvedTier == L1Tier.STABLE) null else "not_available",
+                        20L,
+                    ),
                 ),
                 onDeviceConfigClass = "com.google.firebase.ai.OnDeviceConfig",
                 onDeviceModelOptionNames = listOf("PREVIEW", "PREVIEW_FAST", "STABLE"),
@@ -82,21 +110,127 @@ class AndroidSpikeOrchestrationTest {
             tier: L1Tier,
             useFlatFallback: Boolean,
         ): L1SpikeCallOutcome {
+            recordedCalls.add(Triple(schemaId, tier, if (useFlatFallback) "flat" else "primary"))
+            val count = (schemaCallCounter[schemaId] ?: 0) + 1
+            schemaCallCounter[schemaId] = count
+
+            if (resolvedTier == L1Tier.NONE || tier == L1Tier.NONE || failAllCalls) {
+                return L1SpikeCallOutcome(
+                    success = false,
+                    schemaId = schemaId,
+                    tier = tier,
+                    inferenceSource = "NONE",
+                    rawText = null,
+                    decodedSummary = "",
+                    outputChars = 0,
+                    latencyMs = 5L,
+                    errorClass = "FirebaseAIOnDeviceNotAvailableException",
+                    errorCode = "-1",
+                    errorMessage = "On-device model is not available",
+                    rootCause = "NotAvailable",
+                )
+            }
+            if (!useFlatFallback && schemaId in failPrimaryWithMinus110) {
+                return L1SpikeCallOutcome(
+                    success = false,
+                    schemaId = schemaId,
+                    tier = tier,
+                    inferenceSource = "NONE",
+                    rawText = null,
+                    decodedSummary = "",
+                    outputChars = 0,
+                    latencyMs = 6L,
+                    errorClass = "FirebaseAIOnDeviceUnknownException",
+                    errorCode = "-110",
+                    errorMessage = "[ErrorCode -110] Caught IllegalArgumentException or NullPointerException: Invalid arguments were provided to the request.",
+                    rootCause = "IllegalArgumentException: WorthG is neither a registered @Generable type nor a directly supported basic type",
+                )
+            }
+            if (useFlatFallback && !flatFallbackSucceeds) {
+                return L1SpikeCallOutcome(
+                    success = false,
+                    schemaId = schemaId,
+                    tier = tier,
+                    inferenceSource = "NONE",
+                    rawText = null,
+                    decodedSummary = "",
+                    outputChars = 0,
+                    latencyMs = 7L,
+                    errorClass = "FirebaseAIOnDeviceUnknownException",
+                    errorCode = "unknown",
+                    errorMessage = "Flat fallback failed",
+                )
+            }
+            val custom = customLatencyOverride?.invoke(schemaId, count)
+            if (custom != null && !custom.first) {
+                return L1SpikeCallOutcome(
+                    success = false,
+                    schemaId = schemaId,
+                    tier = tier,
+                    inferenceSource = "NONE",
+                    rawText = null,
+                    decodedSummary = "",
+                    outputChars = 0,
+                    latencyMs = custom.second,
+                    errorClass = "AICoreBusyException",
+                    errorCode = "601",
+                    errorMessage = "AICore BUSY error 601",
+                )
+            }
             val keys = PromptAndSchemaSot.SCHEMA_KEYS[schemaId].orEmpty()
             val json = if (rawJsonExposed) {
                 keys.joinToString(",", prefix = "{", postfix = "}") { "\"$it\":\"ok\"" }
             } else {
                 null
             }
+            val latency = custom?.second ?: if (schemaId.startsWith("Verdict")) stage2LatencyMs else 80L
             return L1SpikeCallOutcome(
-                success = resolvedTier != L1Tier.NONE,
+                success = true,
                 schemaId = schemaId,
                 tier = tier,
-                inferenceSource = if (resolvedTier != L1Tier.NONE) "ON_DEVICE" else "NONE",
+                inferenceSource = "ON_DEVICE",
                 rawText = json,
                 decodedSummary = json ?: "ok",
                 outputChars = 80,
-                latencyMs = if (schemaId.startsWith("Verdict")) stage2LatencyMs else 80L,
+                latencyMs = latency,
+                errorClass = null,
+                errorCode = null,
+                errorMessage = null,
+            )
+        }
+
+        override suspend fun runTextJsonFallbackCall(
+            schemaId: String,
+            prompt: String,
+            tier: L1Tier,
+        ): L1SpikeCallOutcome {
+            recordedCalls.add(Triple(schemaId, tier, "text_json"))
+            if (!textJsonFallbackSucceeds || tier == L1Tier.NONE || resolvedTier == L1Tier.NONE) {
+                return L1SpikeCallOutcome(
+                    success = false,
+                    schemaId = schemaId,
+                    tier = tier,
+                    inferenceSource = "NONE",
+                    rawText = null,
+                    decodedSummary = "",
+                    outputChars = 0,
+                    latencyMs = 8L,
+                    errorClass = "IllegalStateException",
+                    errorCode = "json_parse_failed",
+                    errorMessage = "Text JSON fallback failed",
+                )
+            }
+            val keys = PromptAndSchemaSot.SCHEMA_KEYS[schemaId].orEmpty()
+            val json = keys.joinToString(",", prefix = "{", postfix = "}") { "\"$it\":\"ok\"" }
+            return L1SpikeCallOutcome(
+                success = true,
+                schemaId = schemaId,
+                tier = tier,
+                inferenceSource = "ON_DEVICE",
+                rawText = json,
+                decodedSummary = json,
+                outputChars = 80,
+                latencyMs = if (schemaId.startsWith("Verdict")) stage2LatencyMs else 85L,
                 errorClass = null,
                 errorCode = null,
                 errorMessage = null,
@@ -107,7 +241,10 @@ class AndroidSpikeOrchestrationTest {
             schemaId: String,
             prompt: String,
             tier: L1Tier,
-        ): L1StreamTimingOutcome = L1StreamTimingOutcome(true, 35L, 95L, 80, "ON_DEVICE", null)
+        ): L1StreamTimingOutcome {
+            recordedCalls.add(Triple(schemaId, tier, "stream"))
+            return L1StreamTimingOutcome(true, 35L, 95L, 80, "ON_DEVICE", null)
+        }
 
         override suspend fun getBaseModelName(): BaseModelProbeResult =
             BaseModelProbeResult(
@@ -278,5 +415,139 @@ class AndroidSpikeOrchestrationTest {
         assertEquals(SpikeStatus.MANUAL_REQUIRED, runner.runSA1(opts).status)
         assertEquals(SpikeStatus.MANUAL_REQUIRED, runner.runSA2(opts).status)
         assertEquals(SpikeStatus.MANUAL_REQUIRED, runner.runSA3(opts).status)
+    }
+
+    @Test
+    fun `resolved PREVIEW tier propagates to S-A1, S-A2, S-A3, and S-A5 without hardcoding STABLE`() = runTest {
+        val driver = FakeL1Driver(
+            resolvedTier = L1Tier.PREVIEW,
+            previewStatus = OnDeviceAvailability.AVAILABLE,
+            stableStatus = OnDeviceAvailability.UNAVAILABLE,
+        )
+        val runner = AndroidSpikeRunner(
+            envProvider = FakeEnvProvider(),
+            l1Driver = driver,
+            ocrDriver = FakeOcrDriver(),
+            ftsDriver = FakeFtsDriver(),
+            clock = FakeClock(),
+        )
+        val records = runner.runAll(
+            SpikeRunOptions(
+                executionMode = ExecutionMode.MOCKED_CONTRACT_TEST,
+                includeQuotaBurst = true,
+            ),
+        )
+        val l1Spikes = records.filter { it.spikeId in setOf("S-A1", "S-A2", "S-A3", "S-A5") }
+        assertEquals(4, l1Spikes.size)
+        for (rec in l1Spikes) {
+            assertEquals(SpikeStatus.PASS, rec.status, "Expected PASS for ${rec.spikeId}")
+            assertEquals("PREVIEW", rec.metrics["resolvedTier"]?.content)
+            assertEquals("AVAILABLE", rec.metrics["previewStatus"]?.content)
+            assertEquals("UNAVAILABLE", rec.metrics["stableStatus"]?.content)
+        }
+        assertTrue(driver.recordedCalls.isNotEmpty())
+        assertTrue(
+            driver.recordedCalls.all { it.second == L1Tier.PREVIEW },
+            "Expected all L1 calls to use PREVIEW, got ${driver.recordedCalls.map { it.second }.distinct()}",
+        )
+    }
+
+    @Test
+    fun `S-A1 probes TriageV1 and falls back to TriageFlatV1 on ErrorCode -110`() = runTest {
+        val driver = FakeL1Driver(
+            resolvedTier = L1Tier.PREVIEW,
+            failPrimaryWithMinus110 = setOf("TriageV1"),
+        )
+        val runner = AndroidSpikeRunner(
+            envProvider = FakeEnvProvider(),
+            l1Driver = driver,
+            ocrDriver = FakeOcrDriver(),
+            ftsDriver = FakeFtsDriver(),
+            clock = FakeClock(),
+        )
+        val sa1 = runner.runSA1(SpikeRunOptions(executionMode = ExecutionMode.MOCKED_CONTRACT_TEST))
+        assertEquals(SpikeStatus.PASS, sa1.status)
+        assertFalse(sa1.primaryRecommended)
+        assertEquals("TriageFlatV1", sa1.metrics["schemaUsed"]?.content)
+        assertEquals("false", sa1.metrics["triageV1Supported"]?.content)
+        assertEquals("-110", sa1.metrics["triageV1ProbeErrorCode"]?.content)
+        assertEquals("10", sa1.metrics["onDeviceSuccesses"]?.content)
+    }
+
+    @Test
+    fun `S-A2 records errorMessage and probes flat and generateContent JSON fallbacks on -110`() = runTest {
+        val driver = FakeL1Driver(
+            resolvedTier = L1Tier.PREVIEW,
+            failPrimaryWithMinus110 = setOf("TriageV1", "VerdictV1", "VerdictV1_cap30", "B5CheckV1", "O2PhysicalExtractV1"),
+        )
+        val runner = AndroidSpikeRunner(
+            envProvider = FakeEnvProvider(),
+            l1Driver = driver,
+            ocrDriver = FakeOcrDriver(),
+            ftsDriver = FakeFtsDriver(),
+            clock = FakeClock(),
+        )
+        val sa2 = runner.runSA2(SpikeRunOptions(executionMode = ExecutionMode.MOCKED_CONTRACT_TEST, sa2CallsPerSchema = 2))
+        assertEquals(SpikeStatus.FAIL, sa2.status)
+        assertEquals("4", sa2.metrics["flatFallbackTested"]?.content)
+        assertEquals("4", sa2.metrics["flatFallbackPassed"]?.content)
+        assertEquals("8", sa2.metrics["flatFallbackPassCalls"]?.content)
+        assertEquals("8", sa2.metrics["flatFallbackTotalCalls"]?.content)
+        assertEquals("5", sa2.metrics["textJsonFallbackTested"]?.content)
+        assertEquals("5", sa2.metrics["textJsonFallbackPassed"]?.content)
+        assertEquals("10", sa2.metrics["textJsonFallbackPassCalls"]?.content)
+        assertEquals("10", sa2.metrics["textJsonFallbackTotalCalls"]?.content)
+        val failedPrimary = sa2.rawSamples.first {
+            it["phase"]?.jsonPrimitive?.content == "primary_generateObject" && it["success"]?.jsonPrimitive?.content == "false"
+        }
+        assertTrue(failedPrimary["errorMessage"]?.jsonPrimitive?.content?.contains("-110") == true)
+    }
+
+    @Test
+    fun `S-A3 excludes failed calls from latency percentiles and reports -1 on zero successes`() = runTest {
+        val zeroSuccessRunner = AndroidSpikeRunner(
+            envProvider = FakeEnvProvider(),
+            l1Driver = FakeL1Driver(resolvedTier = L1Tier.PREVIEW, failAllCalls = true),
+            ocrDriver = FakeOcrDriver(),
+            ftsDriver = FakeFtsDriver(),
+            clock = FakeClock(),
+        )
+        val zeroSa3 = zeroSuccessRunner.runSA3(
+            SpikeRunOptions(executionMode = ExecutionMode.MOCKED_CONTRACT_TEST, includeQuotaBurst = true, sa3CallsPerSchema = 3),
+        )
+        assertEquals(SpikeStatus.FAIL, zeroSa3.status)
+        assertEquals("-1.0", zeroSa3.metrics["TriageV1_p95_ms"]?.content)
+        assertEquals("-1", zeroSa3.metrics["recommended_reasoning_word_cap"]?.content)
+        assertEquals("0", zeroSa3.metrics["TriageV1_success_count"]?.content)
+
+        // Mix a 5 ms failure with 200 ms / 400 ms successes: failure must not lower p50/p95
+        val mixedDriver = FakeL1Driver(
+            resolvedTier = L1Tier.PREVIEW,
+            failPrimaryWithMinus110 = setOf("TriageV1"),
+            customLatencyOverride = { schemaId, callNumber ->
+                when {
+                    schemaId == "TriageFlatV1" && callNumber == 2 -> false to 5L
+                    schemaId == "TriageFlatV1" && callNumber == 1 -> true to 200L
+                    schemaId == "TriageFlatV1" && callNumber == 3 -> true to 400L
+                    else -> true to 100L
+                }
+            },
+        )
+        val mixedRunner = AndroidSpikeRunner(
+            envProvider = FakeEnvProvider(),
+            l1Driver = mixedDriver,
+            ocrDriver = FakeOcrDriver(),
+            ftsDriver = FakeFtsDriver(),
+            clock = FakeClock(),
+        )
+        val mixedSa3 = mixedRunner.runSA3(
+            SpikeRunOptions(executionMode = ExecutionMode.MOCKED_CONTRACT_TEST, includeQuotaBurst = true, sa3CallsPerSchema = 3),
+        )
+        assertEquals(SpikeStatus.FAIL, mixedSa3.status) // 1 call failed so FAIL overall, but valid latencies reported
+        assertEquals("TriageFlatV1", mixedSa3.metrics["TriageV1_measured_schema_id"]?.content)
+        assertEquals("generateObject_flat_fallback", mixedSa3.metrics["TriageV1_measurement_mode"]?.content)
+        assertEquals("2", mixedSa3.metrics["TriageV1_success_count"]?.content)
+        val triageP50 = mixedSa3.metrics["TriageV1_p50_ms"]?.content?.toDouble() ?: -1.0
+        assertTrue(triageP50 >= 200.0, "Expected failed 5 ms call to be excluded, got p50=$triageP50")
     }
 }

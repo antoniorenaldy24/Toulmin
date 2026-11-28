@@ -131,4 +131,44 @@ class CallL1ContractTest {
         assertEquals("QUOTA_LONG_TERM", classifyL1Error(RuntimeException("Daily quota limit 608")))
         assertEquals("OTHER", classifyL1Error(RuntimeException("Unexpected internal state")))
     }
+
+    @Test
+    fun `extractNumericCode parses ErrorCode -110 and negative tokens`() {
+        assertEquals(
+            "-110",
+            CallL1.extractNumericCode(
+                "[ErrorCode -110] Caught IllegalArgumentException or NullPointerException: Invalid arguments were provided to the request.",
+            ),
+        )
+        assertEquals("601", CallL1.extractNumericCode("AICore BUSY error 601"))
+    }
+
+    @Test
+    fun `CallL1 execute captures errorCode and rootCause chain on failure`() = runBlocking {
+        val root = IllegalArgumentException("WorthG is not a basic type")
+        val outer = RuntimeException("[ErrorCode -110] Wrapped error", root)
+        val res = CallL1.execute<String>(deadlineMs = 1_000L) {
+            throw outer
+        }
+        assertEquals(null, res.data)
+        assertEquals("-110", res.errorCode)
+        assertEquals("OTHER", res.error)
+        assertTrue(res.rootCause?.contains("IllegalArgumentException: WorthG is not a basic type") == true)
+    }
+
+    @Test
+    fun `SchemaJsonDecoder validates and canonicalizes flat and nested schemas`() {
+        val triageRaw = """{"s1_atoms":[{"a1_start":1,"a2_end":6,"a3_type":"QUANTITATIVE"}],"s2_worth":"HIGH","s3_uncited":false,"s4_bib":[0]}"""
+        val triageDecoded = SchemaJsonDecoder.decodeAndCanonicalize("TriageV1", triageRaw)
+        assertTrue(triageDecoded.isSuccess, triageDecoded.exceptionOrNull()?.message)
+
+        val wrappedRaw = """
+            ```json
+            {"s1_start":1,"s2_end":6,"s3_type":"QUANTITATIVE","s4_worth":"HIGH","s5_uncited":false,}
+            ```
+        """.trimIndent()
+        val flatDecoded = SchemaJsonDecoder.decodeAndCanonicalize("TriageFlatV1", wrappedRaw)
+        assertTrue(flatDecoded.isSuccess, flatDecoded.exceptionOrNull()?.message)
+        assertTrue(flatDecoded.getOrNull()?.contains(""""s4_worth":"HIGH"""") == true)
+    }
 }

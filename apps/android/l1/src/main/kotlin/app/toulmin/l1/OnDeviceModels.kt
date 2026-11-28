@@ -116,7 +116,13 @@ object OnDeviceModels {
                 )
             } else {
                 val err = res.exceptionOrNull()
-                Log.i("Toulmin", "tier $tier failed: ${err?.javaClass?.simpleName}")
+                val root = generateSequence(err?.cause) { it.cause }.lastOrNull()
+                Log.w(
+                    "ToulminL1",
+                    "resolveTier failed schema=TriageFlatV1 tier=${tier.name} " +
+                        "errorClass=${err?.javaClass?.name ?: "none"} message=${err?.message ?: "none"} " +
+                        "cause=${root?.let { "${it.javaClass.name}: ${it.message}" } ?: "none"}",
+                )
                 attempts.add(
                     TierAttemptRecord(
                         tier = tier,
