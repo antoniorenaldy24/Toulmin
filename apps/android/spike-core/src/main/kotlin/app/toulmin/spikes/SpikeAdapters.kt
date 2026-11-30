@@ -42,6 +42,8 @@ data class L1SpikeCallOutcome(
     val errorCode: String?,
     val errorMessage: String?,
     val rootCause: String? = null,
+    val busyRetries: Int = 0,
+    val busyWaitMs: Long = 0L,
 )
 
 data class L1StreamTimingOutcome(
@@ -51,6 +53,10 @@ data class L1StreamTimingOutcome(
     val outputChars: Int,
     val inferenceSource: String,
     val errorMessage: String?,
+    val errorClass: String? = null,
+    val errorCode: String? = null,
+    val busyRetries: Int = 0,
+    val busyWaitMs: Long = 0L,
 )
 
 data class BaseModelProbeResult(

@@ -65,12 +65,15 @@ class AndroidSpikeOrchestrationTest {
         private val failPrimaryWithMinus110: Set<String> = emptySet(),
         private val failAllCalls: Boolean = false,
         private val customLatencyOverride: ((schemaId: String, callNumber: Int) -> Pair<Boolean, Long>)? = null,
+        private val customOutcomeOverride: ((schemaId: String, callNumber: Int, retryOnBusy: Boolean) -> L1SpikeCallOutcome?)? = null,
+        private val customStreamOutcome: ((attempt: Int) -> L1StreamTimingOutcome)? = null,
         private val flatFallbackSucceeds: Boolean = true,
         private val textJsonFallbackSucceeds: Boolean = true,
     ) : L1SpikeDriver {
         val recordedCalls = ArrayList<Triple<String, L1Tier, String>>()
         val recordedRetryFlags = ArrayList<Pair<String, Boolean>>()
         private val schemaCallCounter = HashMap<String, Int>()
+        private var streamAttemptCount = 0
 
         override fun isFirebaseInitialized(): Boolean = firebaseReady
 
@@ -164,6 +167,10 @@ class AndroidSpikeOrchestrationTest {
                     errorMessage = "Flat fallback failed",
                 )
             }
+            val customOutcome = customOutcomeOverride?.invoke(schemaId, count, retryOnBusy)
+            if (customOutcome != null) {
+                return customOutcome
+            }
             val custom = customLatencyOverride?.invoke(schemaId, count)
             if (custom != null && !custom.first) {
                 return L1SpikeCallOutcome(
@@ -175,9 +182,9 @@ class AndroidSpikeOrchestrationTest {
                     decodedSummary = "",
                     outputChars = 0,
                     latencyMs = custom.second,
-                    errorClass = "AICoreBusyException",
-                    errorCode = "601",
-                    errorMessage = "AICore BUSY error 601",
+                    errorClass = "FirebaseAIOnDeviceUnknownException",
+                    errorCode = "500",
+                    errorMessage = "Simulated inference failure",
                 )
             }
             val keys = PromptAndSchemaSot.SCHEMA_KEYS[schemaId].orEmpty()
@@ -248,6 +255,8 @@ class AndroidSpikeOrchestrationTest {
             tier: L1Tier,
         ): L1StreamTimingOutcome {
             recordedCalls.add(Triple(schemaId, tier, "stream"))
+            streamAttemptCount++
+            customStreamOutcome?.let { return it(streamAttemptCount) }
             return L1StreamTimingOutcome(true, 35L, 95L, 80, "ON_DEVICE", null)
         }
 
@@ -585,5 +594,181 @@ class AndroidSpikeOrchestrationTest {
         val burstCalls = driver.recordedRetryFlags.takeLast(5)
         assertTrue(seqCalls.all { it.second }, "Sequential S-A3 latency calls should enable BUSY retry")
         assertTrue(burstCalls.all { !it.second }, "Quota burst probe should disable BUSY retry (retryOnBusy=false)")
+    }
+
+    @Test
+    fun `S-A3 sequential calls recover from ErrorCode 9 throttling while burst preserves raw quota errors`() = runTest {
+        val observedDelays = ArrayList<Long>()
+        val driver = FakeL1Driver(
+            resolvedTier = L1Tier.PREVIEW,
+            failPrimaryWithMinus110 = setOf("TriageV1", "VerdictV1", "VerdictV1_cap30", "O2PhysicalExtractV1"),
+            customOutcomeOverride = { schemaId, callNumber, retryOnBusy ->
+                if (!retryOnBusy && callNumber >= 3) {
+                    L1SpikeCallOutcome(
+                        success = false,
+                        schemaId = schemaId,
+                        tier = L1Tier.PREVIEW,
+                        inferenceSource = "NONE",
+                        rawText = null,
+                        decodedSummary = null,
+                        outputChars = 0,
+                        latencyMs = 10L,
+                        errorClass = "FirebaseAIOnDeviceUnknownException",
+                        errorCode = "9",
+                        errorMessage = "[ErrorCode 9] Request cannot be processed. Either your app is out of usage quota (try again later)",
+                    )
+                } else if (retryOnBusy && schemaId == "VerdictFlatV1" && callNumber == 2) {
+                    L1SpikeCallOutcome(
+                        success = false,
+                        schemaId = schemaId,
+                        tier = L1Tier.PREVIEW,
+                        inferenceSource = "NONE",
+                        rawText = null,
+                        decodedSummary = null,
+                        outputChars = 0,
+                        latencyMs = 9L,
+                        errorClass = "FirebaseAIOnDeviceUnknownException",
+                        errorCode = "9",
+                        errorMessage = "[ErrorCode 9] Request cannot be processed. Either your app is out of usage quota (try again later)",
+                    )
+                } else if (retryOnBusy && schemaId == "O2PhysicalExtractFlatV1" && callNumber == 1) {
+                    L1SpikeCallOutcome(
+                        success = false,
+                        schemaId = schemaId,
+                        tier = L1Tier.PREVIEW,
+                        inferenceSource = "NONE",
+                        rawText = null,
+                        decodedSummary = null,
+                        outputChars = 0,
+                        latencyMs = 11L,
+                        errorClass = "FirebaseAIOnDeviceUnknownException",
+                        errorCode = "9",
+                        errorMessage = "[ErrorCode 9] Request cannot be processed. Either your app is out of usage quota (try again later)",
+                    )
+                } else {
+                    null
+                }
+            },
+            customStreamOutcome = { attempt ->
+                if (attempt == 1) {
+                    L1StreamTimingOutcome(
+                        success = false,
+                        timeToFirstTokenMs = -1L,
+                        totalMs = 18L,
+                        outputChars = 0,
+                        inferenceSource = "NONE",
+                        errorMessage = "[ErrorCode 9] Request cannot be processed.",
+                        errorClass = "FirebaseAIOnDeviceUnknownException",
+                        errorCode = "9",
+                    )
+                } else {
+                    L1StreamTimingOutcome(
+                        success = true,
+                        timeToFirstTokenMs = 140L,
+                        totalMs = 920L,
+                        outputChars = 190,
+                        inferenceSource = "ON_DEVICE",
+                        errorMessage = null,
+                    )
+                }
+            },
+        )
+        val runner = AndroidSpikeRunner(
+            envProvider = FakeEnvProvider(),
+            l1Driver = driver,
+            ocrDriver = FakeOcrDriver(),
+            ftsDriver = FakeFtsDriver(),
+            clock = FakeClock(),
+            benchmarkDelayFn = { ms -> observedDelays.add(ms) },
+        )
+        val sa3 = runner.runSA3(
+            SpikeRunOptions(
+                executionMode = ExecutionMode.MOCKED_CONTRACT_TEST,
+                includeQuotaBurst = true,
+                sa3CallsPerSchema = 3,
+                sa3BurstCalls = 5,
+            ),
+        )
+        assertEquals(SpikeStatus.PASS, sa3.status)
+        assertTrue(sa3.primaryRecommended, "spike_s_a3_primary must reflect cap=40 & p95<=10s even when S-A2 flat fallback is active")
+        assertEquals("true", sa3.metrics["usedSchemaFallback"]?.content)
+        assertEquals("40", sa3.metrics["recommended_reasoning_word_cap"]?.content)
+        assertEquals("2", sa3.metrics["sequential_throttle_events"]?.content)
+        assertEquals("true", sa3.metrics["stream_success"]?.content)
+        assertEquals("140", sa3.metrics["stream_t_prefill_ms"]?.content)
+        assertEquals("780", sa3.metrics["stream_decode_ms"]?.content)
+        assertEquals("1", sa3.metrics["stream_throttle_cooldown_retries"]?.content)
+        assertTrue(observedDelays.contains(5_000L))
+        assertTrue(sa3.metrics["observedQuotaCodes"]?.content?.contains("FirebaseAIOnDeviceUnknownException:9") == true)
+        assertTrue(sa3.rawSamples.any { it["phase"]?.jsonPrimitive?.content == "sequential_throttle_retry" })
+    }
+
+    @Test
+    fun `S-A3 computes non-zero output token caps from decodedSummary and records streaming error diagnostics cleanly`() = runTest {
+        val sampleDecodedJson = """{"s01_evidence_span":"mean systolic blood pressure declined by 12 mmHg","s02_evidence_idx":0,"s03_micro_reasoning":"The quote reports a 12 mmHg systolic blood pressure decline matching the claim.","s04_verdict":"SUPPORTED"}"""
+        val driver = FakeL1Driver(
+            resolvedTier = L1Tier.PREVIEW,
+            failPrimaryWithMinus110 = setOf("TriageV1", "VerdictV1", "VerdictV1_cap30", "O2PhysicalExtractV1"),
+            customOutcomeOverride = { schemaId, _, retryOnBusy ->
+                if (retryOnBusy && schemaId == "VerdictFlatV1") {
+                    L1SpikeCallOutcome(
+                        success = true,
+                        schemaId = schemaId,
+                        tier = L1Tier.PREVIEW,
+                        inferenceSource = "ON_DEVICE",
+                        rawText = "",
+                        decodedSummary = sampleDecodedJson,
+                        outputChars = 0, // force runner fallback to decodedSummary length
+                        latencyMs = 2_400L,
+                        errorClass = null,
+                        errorCode = null,
+                        errorMessage = null,
+                        busyRetries = 2,
+                        busyWaitMs = 750L,
+                    )
+                } else {
+                    null
+                }
+            },
+            customStreamOutcome = {
+                L1StreamTimingOutcome(
+                    success = false,
+                    timeToFirstTokenMs = -1L,
+                    totalMs = 15L,
+                    outputChars = 0,
+                    inferenceSource = "NONE",
+                    errorMessage = "Streaming not supported for this configuration",
+                    errorClass = "java.lang.UnsupportedOperationException",
+                    errorCode = null,
+                )
+            },
+        )
+        val runner = AndroidSpikeRunner(
+            envProvider = FakeEnvProvider(),
+            l1Driver = driver,
+            ocrDriver = FakeOcrDriver(),
+            ftsDriver = FakeFtsDriver(),
+            clock = FakeClock(),
+            benchmarkDelayFn = {},
+        )
+        val sa3 = runner.runSA3(
+            SpikeRunOptions(
+                executionMode = ExecutionMode.MOCKED_CONTRACT_TEST,
+                includeQuotaBurst = true,
+                sa3CallsPerSchema = 3,
+                sa3BurstCalls = 3,
+            ),
+        )
+        assertEquals(SpikeStatus.PASS, sa3.status)
+        assertTrue(sa3.primaryRecommended)
+        val recCap = sa3.metrics["VerdictV1_recommended_max_output_tokens"]?.content?.toInt() ?: -1
+        assertTrue(recCap > 64, "Expected real output cap > 64 from decodedSummary, got $recCap")
+        assertEquals("12", sa3.metrics["sequential_busy_retries"]?.content) // 3 cap40 + 3 cap30 calls * 2 retries = 12
+        assertEquals("false", sa3.metrics["stream_success"]?.content)
+        assertEquals("-1", sa3.metrics["stream_t_prefill_ms"]?.content)
+        assertEquals("-1", sa3.metrics["stream_decode_ms"]?.content)
+        assertEquals("java.lang.UnsupportedOperationException", sa3.metrics["stream_error_class"]?.content)
+        assertTrue(sa3.metrics["stream_error_message"]?.content?.contains("Streaming not supported") == true)
+        assertTrue(sa3.rawSamples.any { it["phase"]?.jsonPrimitive?.content == "streaming_probe" })
     }
 }

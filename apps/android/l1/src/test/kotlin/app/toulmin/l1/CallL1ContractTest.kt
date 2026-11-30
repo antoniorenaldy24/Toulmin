@@ -185,7 +185,59 @@ class CallL1ContractTest {
         assertEquals(listOf(false, false, false), mutexLockedDuringWait)
         assertEquals("ok_after_backoff", res.data)
         assertEquals(null, res.error)
+        assertEquals(3, res.busyRetries)
+        assertEquals(1_750L, res.busyWaitMs)
         assertFalse(InferenceMutex.isLocked())
+    }
+
+    @Test
+    fun `BUSY backoff supports full k 0 to 4 schedule (5 retries totaling 7750 ms) with optional jitter`() = runBlocking {
+        var attempts = 0
+        val observedWaits = mutableListOf<Long>()
+        val resSuccess = CallL1.execute<String>(
+            deadlineMs = 1_000L,
+            retryOnBusy = true,
+            delayFn = { waitMs -> observedWaits.add(waitMs) },
+            jitterFn = { 0.0 },
+        ) {
+            attempts++
+            if (attempts <= 5) {
+                throw RuntimeException("[ErrorCode 9] Request cannot be processed. Either your app is out of usage quota (try again later)")
+            }
+            Triple("recovered_on_6th", "ON_DEVICE", "{}")
+        }
+        assertEquals(6, attempts)
+        assertEquals(listOf(250L, 500L, 1_000L, 2_000L, 4_000L), observedWaits)
+        assertEquals("recovered_on_6th", resSuccess.data)
+        assertEquals(null, resSuccess.error)
+        assertEquals(5, resSuccess.busyRetries)
+        assertEquals(7_750L, resSuccess.busyWaitMs)
+
+        // Jitter u in [-0.2, 0.2] scales backoff and stops after 5 retries (6th BUSY response)
+        val jitteredWaits = mutableListOf<Long>()
+        val resExhausted = CallL1.execute<String>(
+            deadlineMs = 1_000L,
+            retryOnBusy = true,
+            delayFn = { waitMs -> jitteredWaits.add(waitMs) },
+            jitterFn = { 0.2 },
+        ) {
+            throw RuntimeException("[ErrorCode 9] Request cannot be processed.")
+        }
+        assertEquals(listOf(300L, 600L, 1_200L, 2_400L, 4_800L), jitteredWaits)
+        assertEquals("BUSY", resExhausted.error)
+        assertEquals("9", resExhausted.errorCode)
+        assertEquals(5, resExhausted.busyRetries)
+        assertEquals(9_300L, resExhausted.busyWaitMs)
+        assertFalse(InferenceMutex.isLocked())
+    }
+
+    @Test
+    fun `effectiveOutputChars falls back to decoded JSON when generateObject rawText is blank`() {
+        val sampleJson = """{"s1_start":0,"s2_end":12,"s3_type":"QUANTITATIVE","s4_worth":"HIGH","s5_uncited":false}"""
+        assertEquals(sampleJson.length, AndroidL1Bridge.effectiveOutputChars("", sampleJson))
+        assertEquals(sampleJson.length, AndroidL1Bridge.effectiveOutputChars(null, sampleJson))
+        assertEquals(10, AndroidL1Bridge.effectiveOutputChars("{\"ok\":123}", sampleJson))
+        assertEquals(0, AndroidL1Bridge.effectiveOutputChars("", null))
     }
 
     @Test

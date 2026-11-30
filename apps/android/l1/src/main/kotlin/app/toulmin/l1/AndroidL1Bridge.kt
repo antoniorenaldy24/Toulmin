@@ -28,6 +28,7 @@ import app.toulmin.spikes.SpikeStats
 import app.toulmin.spikes.TierCascadeProbeResult
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.random.Random
 
 internal object SchemaJsonDecoder {
     private val json = Json {
@@ -149,6 +150,7 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
         val callOutcome = CallL1.execute<String>(
             deadlineMs = 30_000L,
             retryOnBusy = retryOnBusy,
+            jitterFn = { Random.nextDouble(-0.2, 0.2) },
             onBusyRetry = { attempt, waitMs ->
                 Log.w("ToulminL1", "L1 BUSY retry=$attempt waitMs=$waitMs schema=$targetSchemaId tier=${tier.name} mode=generateObject")
             },
@@ -182,7 +184,9 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
             )
         }
 
-        val rawOrSerialized = callOutcome.rawText ?: callOutcome.data
+        // OnDeviceGenerativeModelProvider.generateObject() returns a synthetic response with candidate text == "".
+        // Fall back to the serialized decoded object whenever rawText is null or blank so outputChars is accurate.
+        val outChars = effectiveOutputChars(callOutcome.rawText, callOutcome.data)
         return L1SpikeCallOutcome(
             success = success,
             schemaId = targetSchemaId,
@@ -190,12 +194,14 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
             inferenceSource = callOutcome.inferenceSource,
             rawText = callOutcome.rawText,
             decodedSummary = callOutcome.data,
-            outputChars = rawOrSerialized?.length ?: 0,
+            outputChars = outChars,
             latencyMs = callOutcome.ms,
             errorClass = callOutcome.errorClass,
             errorCode = callOutcome.errorCode,
             errorMessage = callOutcome.errorMessage ?: callOutcome.error,
             rootCause = callOutcome.rootCause,
+            busyRetries = callOutcome.busyRetries,
+            busyWaitMs = callOutcome.busyWaitMs,
         )
     }
 
@@ -227,6 +233,7 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
         val callOutcome = CallL1.execute<String>(
             deadlineMs = 30_000L,
             retryOnBusy = retryOnBusy,
+            jitterFn = { Random.nextDouble(-0.2, 0.2) },
             onBusyRetry = { attempt, waitMs ->
                 Log.w("ToulminL1", "L1 BUSY retry=$attempt waitMs=$waitMs schema=$schemaId tier=${tier.name} mode=generateContent_json")
             },
@@ -261,6 +268,8 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
                 errorCode = callOutcome.errorCode,
                 errorMessage = callOutcome.errorMessage ?: callOutcome.error,
                 rootCause = callOutcome.rootCause,
+                busyRetries = callOutcome.busyRetries,
+                busyWaitMs = callOutcome.busyWaitMs,
             )
         }
 
@@ -292,6 +301,8 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
                 errorCode = null,
                 errorMessage = err?.message,
                 rootCause = rootStr,
+                busyRetries = callOutcome.busyRetries,
+                busyWaitMs = callOutcome.busyWaitMs,
             )
         }
 
@@ -308,6 +319,8 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
             errorCode = null,
             errorMessage = null,
             rootCause = null,
+            busyRetries = callOutcome.busyRetries,
+            busyWaitMs = callOutcome.busyWaitMs,
         )
     }
 
@@ -320,9 +333,15 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
         val resp = model.generateObject(schema, prompt)
         val obj = resp.getObject() ?: error("generateObject returned null object")
         val src = mapInferenceSource(resp.response.inferenceSource)
-        val raw = resp.response.text
+        val raw = resp.response.text?.takeIf { it.isNotBlank() }
         return Triple(encode(obj), src, raw)
     }
+
+    private data class StreamAttemptMetrics(
+        val timeToFirstTokenMs: Long,
+        val totalMs: Long,
+        val outputChars: Int,
+    )
 
     override suspend fun measureStreamingFirstToken(
         schemaId: String,
@@ -330,50 +349,88 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
         tier: L1Tier,
     ): L1StreamTimingOutcome? {
         if (!hasFirebaseApp() || tier == L1Tier.NONE) return null
-        val t0 = System.nanoTime() / 1_000_000L
-        var firstTokenMs = -1L
-        val sb = StringBuilder()
-        var lastSource = "NONE"
-        return try {
-            InferenceMutex.withLock {
-                val model = OnDeviceModels.model(schemaId, tier)
-                model.generateContentStream(prompt).collect { chunk ->
-                    if (firstTokenMs < 0L) {
-                        firstTokenMs = (System.nanoTime() / 1_000_000L) - t0
-                    }
-                    chunk.text?.let { sb.append(it) }
-                    lastSource = mapInferenceSource(chunk.inferenceSource)
+        val callOutcome = CallL1.execute<StreamAttemptMetrics>(
+            deadlineMs = 30_000L,
+            retryOnBusy = true,
+            jitterFn = { Random.nextDouble(-0.2, 0.2) },
+            onBusyRetry = { attempt, waitMs ->
+                Log.w("ToulminL1", "L1 BUSY retry=$attempt waitMs=$waitMs schema=$schemaId tier=${tier.name} mode=generateContentStream")
+            },
+        ) {
+            val attemptT0 = System.nanoTime() / 1_000_000L
+            var firstTokenMs = -1L
+            val sb = StringBuilder()
+            var lastSource = "NONE"
+            val model = OnDeviceModels.model(schemaId, tier)
+            model.generateContentStream(prompt).collect { chunk ->
+                val chunkText = chunk.text
+                if (firstTokenMs < 0L && !chunkText.isNullOrEmpty()) {
+                    firstTokenMs = maxOf(0L, (System.nanoTime() / 1_000_000L) - attemptT0)
                 }
+                if (chunkText != null) sb.append(chunkText)
+                val mapped = mapInferenceSource(chunk.inferenceSource)
+                if (mapped != "NONE") lastSource = mapped
             }
-            val totalMs = (System.nanoTime() / 1_000_000L) - t0
-            L1StreamTimingOutcome(
-                success = sb.isNotEmpty(),
-                timeToFirstTokenMs = if (firstTokenMs >= 0L) firstTokenMs else totalMs,
-                totalMs = totalMs,
-                outputChars = sb.length,
-                inferenceSource = lastSource,
-                errorMessage = null,
-            )
-        } catch (t: Throwable) {
-            val root = generateSequence(t.cause) { it.cause }.lastOrNull()
-            logL1Failure(
-                schemaId = schemaId,
-                tier = tier,
-                mode = "generateContentStream",
-                errorClass = t.javaClass.name,
-                errorCode = CallL1.extractNumericCode(t.message),
-                errorMessage = t.message,
-                rootCause = root?.let { "${it.javaClass.name}: ${it.message}" },
-            )
-            L1StreamTimingOutcome(
-                success = false,
-                timeToFirstTokenMs = -1L,
-                totalMs = (System.nanoTime() / 1_000_000L) - t0,
-                outputChars = sb.length,
-                inferenceSource = "NONE",
-                errorMessage = "${t.javaClass.simpleName}: ${t.message}",
+            val attemptTotalMs = maxOf(0L, (System.nanoTime() / 1_000_000L) - attemptT0)
+            val effectiveFirstTokenMs = if (firstTokenMs >= 0L) firstTokenMs else if (sb.isNotEmpty()) attemptTotalMs else -1L
+            Triple(
+                StreamAttemptMetrics(
+                    timeToFirstTokenMs = effectiveFirstTokenMs,
+                    totalMs = attemptTotalMs,
+                    outputChars = sb.length,
+                ),
+                lastSource,
+                sb.toString(),
             )
         }
+
+        val metrics = callOutcome.data
+        if (callOutcome.error == null && metrics != null && metrics.outputChars > 0) {
+            return L1StreamTimingOutcome(
+                success = true,
+                timeToFirstTokenMs = metrics.timeToFirstTokenMs,
+                totalMs = metrics.totalMs,
+                outputChars = metrics.outputChars,
+                inferenceSource = callOutcome.inferenceSource,
+                errorMessage = null,
+                errorClass = null,
+                errorCode = null,
+                busyRetries = callOutcome.busyRetries,
+                busyWaitMs = callOutcome.busyWaitMs,
+            )
+        }
+
+        val diagnosticMsg = when {
+            callOutcome.errorMessage != null -> buildString {
+                append(callOutcome.errorMessage)
+                if (!callOutcome.rootCause.isNullOrBlank() && !callOutcome.errorMessage.contains(callOutcome.rootCause)) {
+                    append(" (cause: ").append(callOutcome.rootCause).append(')')
+                }
+            }
+            callOutcome.error != null -> callOutcome.error
+            else -> "Stream completed with 0 output characters"
+        }
+        logL1Failure(
+            schemaId = schemaId,
+            tier = tier,
+            mode = "generateContentStream",
+            errorClass = callOutcome.errorClass,
+            errorCode = callOutcome.errorCode,
+            errorMessage = diagnosticMsg,
+            rootCause = callOutcome.rootCause,
+        )
+        return L1StreamTimingOutcome(
+            success = false,
+            timeToFirstTokenMs = -1L,
+            totalMs = metrics?.totalMs ?: callOutcome.ms,
+            outputChars = metrics?.outputChars ?: 0,
+            inferenceSource = callOutcome.inferenceSource,
+            errorMessage = diagnosticMsg,
+            errorClass = callOutcome.errorClass,
+            errorCode = callOutcome.errorCode,
+            busyRetries = callOutcome.busyRetries,
+            busyWaitMs = callOutcome.busyWaitMs,
+        )
     }
 
     override suspend fun getBaseModelName(): BaseModelProbeResult =
@@ -381,4 +438,11 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
 
     override fun inspectLinkedFirebaseClasses(): LinkedClassAudit =
         LinkedFirebaseAudit.inspect(AndroidL1Bridge::class.java.classLoader)
+
+    companion object {
+        internal fun effectiveOutputChars(rawText: String?, decodedData: String?): Int {
+            val effective = rawText?.takeIf { it.isNotBlank() } ?: decodedData?.takeIf { it.isNotBlank() }
+            return effective?.length ?: 0
+        }
+    }
 }

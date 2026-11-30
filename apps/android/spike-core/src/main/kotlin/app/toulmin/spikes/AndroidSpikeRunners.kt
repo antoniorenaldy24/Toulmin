@@ -17,7 +17,12 @@ class AndroidSpikeRunner(
     private val ocrDriver: OcrSpikeDriver,
     private val ftsDriver: FtsSpikeDriver,
     private val clock: ClockProvider = SystemClockProvider,
+    private val benchmarkDelayFn: suspend (Long) -> Unit = { delay(it) },
 ) {
+    private companion object {
+        val SEQUENTIAL_THROTTLE_COOLDOWNS_MS = longArrayOf(5_000L, 10_000L, 15_000L)
+        const val INTER_SCHEMA_COOLDOWN_MS = 1_000L
+    }
     suspend fun runAll(options: SpikeRunOptions = SpikeRunOptions()): List<SpikeRunRecord> {
         val env = envProvider.inspectEnvironment()
         val preResolved = if (env.firebaseAppInitialized) resolveTierContext() else null
@@ -68,6 +73,108 @@ class AndroidSpikeRunner(
             msg.contains("IllegalArgumentException", ignoreCase = true) ||
             msg.contains("Invalid arguments", ignoreCase = true) ||
             cls.contains("InvalidRequest", ignoreCase = true)
+    }
+
+    private fun isTransientBusyFailure(
+        success: Boolean,
+        errorCode: String?,
+        errorClass: String?,
+        errorMessage: String?,
+        rootCause: String? = null,
+    ): Boolean {
+        if (success) return false
+        val code = errorCode.orEmpty()
+        if (code == "608" || code == "609") return false
+        val msg = errorMessage.orEmpty()
+        val cls = errorClass.orEmpty()
+        val root = rootCause.orEmpty()
+        return code == "9" ||
+            code == "601" ||
+            cls.contains("Busy", ignoreCase = true) ||
+            msg.contains("BUSY", ignoreCase = true) ||
+            msg.contains("IN_PROGRESS", ignoreCase = true) ||
+            msg.contains("try again later", ignoreCase = true) ||
+            root.contains("9-BUSY", ignoreCase = true)
+    }
+
+    private fun isTransientBusyOutcome(outcome: L1SpikeCallOutcome): Boolean {
+        if (isSchemaArgumentFailure(outcome)) return false
+        return isTransientBusyFailure(
+            success = outcome.success,
+            errorCode = outcome.errorCode,
+            errorClass = outcome.errorClass,
+            errorMessage = outcome.errorMessage,
+            rootCause = outcome.rootCause,
+        )
+    }
+
+    private fun isTransientBusyStream(outcome: L1StreamTimingOutcome): Boolean =
+        isTransientBusyFailure(
+            success = outcome.success,
+            errorCode = outcome.errorCode,
+            errorClass = outcome.errorClass,
+            errorMessage = outcome.errorMessage,
+        )
+
+    private fun effectiveOutputChars(outcome: L1SpikeCallOutcome): Int {
+        if (outcome.outputChars > 0) return outcome.outputChars
+        val fallback = outcome.rawText?.takeIf { it.isNotBlank() } ?: outcome.decodedSummary?.takeIf { it.isNotBlank() }
+        return fallback?.length ?: 0
+    }
+
+    private data class SequentialCallAttempt(
+        val outcome: L1SpikeCallOutcome,
+        val throttleRetries: Int,
+        val throttleWaitMs: Long,
+        val totalBusyRetries: Int,
+        val totalBusyWaitMs: Long,
+    )
+
+    private suspend fun runSequentialWithThrottleCooldown(
+        schemaLabel: String,
+        measurementMode: String,
+        callIndex: Int,
+        tier: L1Tier,
+        samples: MutableList<JsonObject>,
+        invoke: suspend () -> L1SpikeCallOutcome,
+    ): SequentialCallAttempt {
+        var totalBusyRetries = 0
+        var totalBusyWaitMs = 0L
+        var throttleRetries = 0
+        var throttleWaitMs = 0L
+        for (cooldownIdx in 0..SEQUENTIAL_THROTTLE_COOLDOWNS_MS.size) {
+            val out = invoke()
+            totalBusyRetries += out.busyRetries
+            totalBusyWaitMs += out.busyWaitMs
+            if (out.success || !isTransientBusyOutcome(out) || cooldownIdx >= SEQUENTIAL_THROTTLE_COOLDOWNS_MS.size) {
+                return SequentialCallAttempt(
+                    outcome = out,
+                    throttleRetries = throttleRetries,
+                    throttleWaitMs = throttleWaitMs,
+                    totalBusyRetries = totalBusyRetries,
+                    totalBusyWaitMs = totalBusyWaitMs,
+                )
+            }
+            val waitMs = SEQUENTIAL_THROTTLE_COOLDOWNS_MS[cooldownIdx]
+            throttleRetries++
+            throttleWaitMs += waitMs
+            samples.add(
+                buildJsonObject {
+                    put("phase", "sequential_throttle_retry")
+                    put("schemaId", schemaLabel)
+                    put("measurementMode", measurementMode)
+                    put("tier", tier.name)
+                    put("callIndex", callIndex)
+                    put("cooldownAttempt", throttleRetries)
+                    put("cooldownWaitMs", waitMs)
+                    put("errorClass", out.errorClass ?: "none")
+                    put("errorCode", out.errorCode ?: "none")
+                    put("errorMessage", out.errorMessage?.take(120) ?: "none")
+                },
+            )
+            benchmarkDelayFn(waitMs)
+        }
+        error("Unreachable")
     }
 
     suspend fun runSN4(options: SpikeRunOptions = SpikeRunOptions()): SpikeRunRecord {
@@ -708,6 +815,10 @@ class AndroidSpikeRunner(
         var streamSchemaId = "VerdictV1"
         var burstSchemaId = "TriageV1"
         var burstUsesTextJson = false
+        var totalSequentialBusyRetries = 0
+        var totalSequentialBusyWaitMs = 0L
+        var totalSequentialThrottleEvents = 0
+        var totalSequentialThrottleCooldownWaitMs = 0L
 
         if (resolvedTier == L1Tier.NONE) {
             for (primarySchemaId in PromptAndSchemaSot.PRIMARY_ON_DEVICE_SCHEMAS) {
@@ -724,20 +835,36 @@ class AndroidSpikeRunner(
                 metrics["${primarySchemaId}_recommended_l1_deadline_ms"] = JsonPrimitive(-1L)
             }
         } else {
-            for (primarySchemaId in PromptAndSchemaSot.PRIMARY_ON_DEVICE_SCHEMAS) {
+            val primarySchemas = PromptAndSchemaSot.PRIMARY_ON_DEVICE_SCHEMAS
+            for ((schemaIdx, primarySchemaId) in primarySchemas.withIndex()) {
                 val latencies = ArrayList<Double>(callsPerSchema)
                 val inputTokens = ArrayList<Double>(callsPerSchema)
                 val outputTokens = ArrayList<Double>(callsPerSchema)
 
                 val prompt0 = buildPromptForSchema(primarySchemaId, 0, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
-                val firstOut = l1Driver.runSchemaCall(primarySchemaId, prompt0, resolvedTier, useFlatFallback = false)
+                val primaryProbeAttempt = runSequentialWithThrottleCooldown(
+                    schemaLabel = primarySchemaId,
+                    measurementMode = "generateObject",
+                    callIndex = 0,
+                    tier = resolvedTier,
+                    samples = samples,
+                ) {
+                    l1Driver.runSchemaCall(primarySchemaId, prompt0, resolvedTier, useFlatFallback = false, retryOnBusy = true)
+                }
+                val firstOut = primaryProbeAttempt.outcome
 
                 var measuredSchemaId = primarySchemaId
                 var measurementMode = "generateObject"
-                var activeCall0: L1SpikeCallOutcome = firstOut
+                var call0Attempt = primaryProbeAttempt
 
                 if (!firstOut.success && isSchemaArgumentFailure(firstOut)) {
                     usedSchemaFallback = true
+                    totalSequentialBusyRetries += primaryProbeAttempt.totalBusyRetries
+                    totalSequentialBusyWaitMs += primaryProbeAttempt.totalBusyWaitMs
+                    if (primaryProbeAttempt.throttleRetries > 0) {
+                        totalSequentialThrottleEvents++
+                        totalSequentialThrottleCooldownWaitMs += primaryProbeAttempt.throttleWaitMs
+                    }
                     samples.add(
                         buildJsonObject {
                             put("phase", "primary_probe_failed")
@@ -749,8 +876,10 @@ class AndroidSpikeRunner(
                             put("success", false)
                             put("latencyMs", firstOut.latencyMs)
                             put("inputEstTokens", SpikeStats.estimateAndroidTokens(prompt0.length))
-                            put("outputChars", firstOut.outputChars)
-                            put("outputEstTokens", SpikeStats.estimateAndroidTokens(firstOut.outputChars))
+                            put("outputChars", effectiveOutputChars(firstOut))
+                            put("outputEstTokens", SpikeStats.estimateAndroidTokens(effectiveOutputChars(firstOut)))
+                            put("busyRetries", primaryProbeAttempt.totalBusyRetries)
+                            put("busyWaitMs", primaryProbeAttempt.totalBusyWaitMs)
                             put("errorClass", firstOut.errorClass ?: "none")
                             put("errorCode", firstOut.errorCode ?: "none")
                             put("errorMessage", firstOut.errorMessage?.take(120) ?: "none")
@@ -758,12 +887,27 @@ class AndroidSpikeRunner(
                     )
                     val flatId = PromptAndSchemaSot.FLAT_FALLBACK_SCHEMAS[primarySchemaId]
                     if (flatId != null) {
-                        val flatOut0 = l1Driver.runSchemaCall(flatId, prompt0, resolvedTier, useFlatFallback = false)
+                        val flatProbeAttempt = runSequentialWithThrottleCooldown(
+                            schemaLabel = flatId,
+                            measurementMode = "generateObject_flat_fallback",
+                            callIndex = 0,
+                            tier = resolvedTier,
+                            samples = samples,
+                        ) {
+                            l1Driver.runSchemaCall(flatId, prompt0, resolvedTier, useFlatFallback = false, retryOnBusy = true)
+                        }
+                        val flatOut0 = flatProbeAttempt.outcome
                         if (flatOut0.success || !isSchemaArgumentFailure(flatOut0)) {
                             measuredSchemaId = flatId
                             measurementMode = "generateObject_flat_fallback"
-                            activeCall0 = flatOut0
+                            call0Attempt = flatProbeAttempt
                         } else {
+                            totalSequentialBusyRetries += flatProbeAttempt.totalBusyRetries
+                            totalSequentialBusyWaitMs += flatProbeAttempt.totalBusyWaitMs
+                            if (flatProbeAttempt.throttleRetries > 0) {
+                                totalSequentialThrottleEvents++
+                                totalSequentialThrottleCooldownWaitMs += flatProbeAttempt.throttleWaitMs
+                            }
                             samples.add(
                                 buildJsonObject {
                                     put("phase", "flat_probe_failed")
@@ -775,8 +919,10 @@ class AndroidSpikeRunner(
                                     put("success", false)
                                     put("latencyMs", flatOut0.latencyMs)
                                     put("inputEstTokens", SpikeStats.estimateAndroidTokens(prompt0.length))
-                                    put("outputChars", flatOut0.outputChars)
-                                    put("outputEstTokens", SpikeStats.estimateAndroidTokens(flatOut0.outputChars))
+                                    put("outputChars", effectiveOutputChars(flatOut0))
+                                    put("outputEstTokens", SpikeStats.estimateAndroidTokens(effectiveOutputChars(flatOut0)))
+                                    put("busyRetries", flatProbeAttempt.totalBusyRetries)
+                                    put("busyWaitMs", flatProbeAttempt.totalBusyWaitMs)
                                     put("errorClass", flatOut0.errorClass ?: "none")
                                     put("errorCode", flatOut0.errorCode ?: "none")
                                     put("errorMessage", flatOut0.errorMessage?.take(120) ?: "none")
@@ -784,12 +930,28 @@ class AndroidSpikeRunner(
                             )
                             measuredSchemaId = "${primarySchemaId}_text_json"
                             measurementMode = "generateContent_json"
-                            activeCall0 = l1Driver.runTextJsonFallbackCall(primarySchemaId, prompt0, resolvedTier)
+                            call0Attempt = runSequentialWithThrottleCooldown(
+                                schemaLabel = measuredSchemaId,
+                                measurementMode = measurementMode,
+                                callIndex = 0,
+                                tier = resolvedTier,
+                                samples = samples,
+                            ) {
+                                l1Driver.runTextJsonFallbackCall(primarySchemaId, prompt0, resolvedTier, retryOnBusy = true)
+                            }
                         }
                     } else {
                         measuredSchemaId = "${primarySchemaId}_text_json"
                         measurementMode = "generateContent_json"
-                        activeCall0 = l1Driver.runTextJsonFallbackCall(primarySchemaId, prompt0, resolvedTier)
+                        call0Attempt = runSequentialWithThrottleCooldown(
+                            schemaLabel = measuredSchemaId,
+                            measurementMode = measurementMode,
+                            callIndex = 0,
+                            tier = resolvedTier,
+                            samples = samples,
+                        ) {
+                            l1Driver.runTextJsonFallbackCall(primarySchemaId, prompt0, resolvedTier, retryOnBusy = true)
+                        }
                     }
                 }
 
@@ -807,18 +969,44 @@ class AndroidSpikeRunner(
 
                 for (i in 0 until callsPerSchema) {
                     val prompt = if (i == 0) prompt0 else buildPromptForSchema(primarySchemaId, i, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
-                    val out = if (i == 0) {
-                        activeCall0
+                    val attempt = if (i == 0) {
+                        call0Attempt
                     } else if (measurementMode == "generateContent_json") {
-                        l1Driver.runTextJsonFallbackCall(primarySchemaId, prompt, resolvedTier)
+                        runSequentialWithThrottleCooldown(
+                            schemaLabel = measuredSchemaId,
+                            measurementMode = measurementMode,
+                            callIndex = i,
+                            tier = resolvedTier,
+                            samples = samples,
+                        ) {
+                            l1Driver.runTextJsonFallbackCall(primarySchemaId, prompt, resolvedTier, retryOnBusy = true)
+                        }
                     } else {
-                        l1Driver.runSchemaCall(measuredSchemaId, prompt, resolvedTier, useFlatFallback = false)
+                        runSequentialWithThrottleCooldown(
+                            schemaLabel = measuredSchemaId,
+                            measurementMode = measurementMode,
+                            callIndex = i,
+                            tier = resolvedTier,
+                            samples = samples,
+                        ) {
+                            l1Driver.runSchemaCall(measuredSchemaId, prompt, resolvedTier, useFlatFallback = false, retryOnBusy = true)
+                        }
                     }
+
+                    val out = attempt.outcome
+                    totalSequentialBusyRetries += attempt.totalBusyRetries
+                    totalSequentialBusyWaitMs += attempt.totalBusyWaitMs
+                    if (attempt.throttleRetries > 0) {
+                        totalSequentialThrottleEvents++
+                        totalSequentialThrottleCooldownWaitMs += attempt.throttleWaitMs
+                    }
+                    val outChars = effectiveOutputChars(out)
+                    val outEstTokens = SpikeStats.estimateAndroidTokens(outChars)
 
                     if (out.success) {
                         latencies.add(out.latencyMs.toDouble())
                         inputTokens.add(SpikeStats.estimateAndroidTokens(prompt.length).toDouble())
-                        outputTokens.add(SpikeStats.estimateAndroidTokens(out.outputChars).toDouble())
+                        outputTokens.add(outEstTokens.toDouble())
                     } else {
                         allCallsSucceeded = false
                     }
@@ -834,8 +1022,12 @@ class AndroidSpikeRunner(
                             put("success", out.success)
                             put("latencyMs", out.latencyMs)
                             put("inputEstTokens", SpikeStats.estimateAndroidTokens(prompt.length))
-                            put("outputChars", out.outputChars)
-                            put("outputEstTokens", SpikeStats.estimateAndroidTokens(out.outputChars))
+                            put("outputChars", outChars)
+                            put("outputEstTokens", outEstTokens)
+                            put("busyRetries", attempt.totalBusyRetries)
+                            put("busyWaitMs", attempt.totalBusyWaitMs)
+                            put("throttleCooldownRetries", attempt.throttleRetries)
+                            put("throttleCooldownWaitMs", attempt.throttleWaitMs)
                             put("errorClass", out.errorClass ?: "none")
                             put("errorCode", out.errorCode ?: "none")
                             put("errorMessage", out.errorMessage?.take(120) ?: "none")
@@ -871,24 +1063,76 @@ class AndroidSpikeRunner(
 
                 if (primarySchemaId == "VerdictV1") stage2Cap40P95Ms = p95
                 if (primarySchemaId == "VerdictV1_cap30") stage2Cap30P95Ms = p95
+
+                if (schemaIdx < primarySchemas.lastIndex) {
+                    benchmarkDelayFn(INTER_SCHEMA_COOLDOWN_MS)
+                }
             }
 
+            metrics["sequential_busy_retries"] = JsonPrimitive(totalSequentialBusyRetries)
+            metrics["sequential_busy_wait_ms"] = JsonPrimitive(totalSequentialBusyWaitMs)
+            metrics["sequential_throttle_events"] = JsonPrimitive(totalSequentialThrottleEvents)
+            metrics["sequential_throttle_cooldown_wait_ms"] = JsonPrimitive(totalSequentialThrottleCooldownWaitMs)
+
             // Optional streaming prefill probe for t_prefill / t_decode split on resolvedTier
-            val streamSample = l1Driver.measureStreamingFirstToken(
-                streamSchemaId,
-                buildPromptForSchema("VerdictV1", 0, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl),
-                resolvedTier,
-            )
+            benchmarkDelayFn(INTER_SCHEMA_COOLDOWN_MS)
+            val streamPrompt = buildPromptForSchema("VerdictV1", 0, stage1Tpl, stage2Tpl, b5Tpl, o2Tpl)
+            var streamSample = l1Driver.measureStreamingFirstToken(streamSchemaId, streamPrompt, resolvedTier)
+            var streamCooldownRetries = 0
+            var streamCooldownWaitMs = 0L
+            for (cooldownIdx in SEQUENTIAL_THROTTLE_COOLDOWNS_MS.indices) {
+                val cur = streamSample ?: break
+                if (cur.success || !isTransientBusyStream(cur)) break
+                val waitMs = SEQUENTIAL_THROTTLE_COOLDOWNS_MS[cooldownIdx]
+                streamCooldownRetries++
+                streamCooldownWaitMs += waitMs
+                benchmarkDelayFn(waitMs)
+                streamSample = l1Driver.measureStreamingFirstToken(streamSchemaId, streamPrompt, resolvedTier)
+            }
             if (streamSample != null) {
+                val decodeMs = if (!streamSample.success || streamSample.timeToFirstTokenMs < 0L) {
+                    -1L
+                } else {
+                    maxOf(0L, streamSample.totalMs - streamSample.timeToFirstTokenMs)
+                }
+                metrics["stream_schema_id"] = JsonPrimitive(streamSchemaId)
+                metrics["stream_success"] = JsonPrimitive(streamSample.success)
                 metrics["stream_t_prefill_ms"] = JsonPrimitive(streamSample.timeToFirstTokenMs)
                 metrics["stream_total_ms"] = JsonPrimitive(streamSample.totalMs)
-                metrics["stream_decode_ms"] = JsonPrimitive(
-                    if (streamSample.timeToFirstTokenMs < 0L) -1L else maxOf(0L, streamSample.totalMs - streamSample.timeToFirstTokenMs),
+                metrics["stream_decode_ms"] = JsonPrimitive(decodeMs)
+                metrics["stream_output_chars"] = JsonPrimitive(streamSample.outputChars)
+                metrics["stream_inference_source"] = JsonPrimitive(streamSample.inferenceSource)
+                metrics["stream_busy_retries"] = JsonPrimitive(streamSample.busyRetries)
+                metrics["stream_throttle_cooldown_retries"] = JsonPrimitive(streamCooldownRetries)
+                metrics["stream_error_class"] = JsonPrimitive(streamSample.errorClass ?: "none")
+                metrics["stream_error_code"] = JsonPrimitive(streamSample.errorCode ?: "none")
+                metrics["stream_error_message"] = JsonPrimitive(streamSample.errorMessage?.take(200) ?: "none")
+                samples.add(
+                    buildJsonObject {
+                        put("phase", "streaming_probe")
+                        put("schemaId", streamSchemaId)
+                        put("tier", resolvedTier.name)
+                        put("success", streamSample.success)
+                        put("timeToFirstTokenMs", streamSample.timeToFirstTokenMs)
+                        put("totalMs", streamSample.totalMs)
+                        put("decodeMs", decodeMs)
+                        put("outputChars", streamSample.outputChars)
+                        put("inferenceSource", streamSample.inferenceSource)
+                        put("busyRetries", streamSample.busyRetries)
+                        put("busyWaitMs", streamSample.busyWaitMs)
+                        put("throttleCooldownRetries", streamCooldownRetries)
+                        put("throttleCooldownWaitMs", streamCooldownWaitMs)
+                        put("errorClass", streamSample.errorClass ?: "none")
+                        put("errorCode", streamSample.errorCode ?: "none")
+                        put("errorMessage", streamSample.errorMessage?.take(200) ?: "none")
+                    },
                 )
             }
 
-            // Optional 200-call quota burst on resolvedTier
+            // Optional 200-call quota burst on resolvedTier (no retry/backoff so raw BUSY/quota codes are captured)
             val observedQuotaCodes = LinkedHashSet<String>()
+            var burstSuccessCount = 0
+            var burstFailureCount = 0
             if (options.includeQuotaBurst) {
                 val burstPrompt = SpikeFixtures.stage1PromptSample(10, stage1Tpl)
                 for (b in 0 until options.sa3BurstCalls) {
@@ -897,12 +1141,17 @@ class AndroidSpikeRunner(
                     } else {
                         l1Driver.runSchemaCall(burstSchemaId, burstPrompt, resolvedTier, useFlatFallback = false, retryOnBusy = false)
                     }
-                    if (!out.success) {
+                    if (out.success) {
+                        burstSuccessCount++
+                    } else {
+                        burstFailureCount++
                         observedQuotaCodes.add("${out.errorClass ?: "Err"}:${out.errorCode ?: out.errorMessage ?: "unknown"}")
                     }
                 }
                 metrics["quotaBurstCalls"] = JsonPrimitive(options.sa3BurstCalls)
                 metrics["quotaBurstSchemaId"] = JsonPrimitive(burstSchemaId)
+                metrics["quotaBurstSuccessCount"] = JsonPrimitive(burstSuccessCount)
+                metrics["quotaBurstFailureCount"] = JsonPrimitive(burstFailureCount)
                 metrics["observedQuotaCodes"] = JsonPrimitive(observedQuotaCodes.joinToString("; ").ifEmpty { "none_triggered" })
             }
         }
@@ -921,7 +1170,9 @@ class AndroidSpikeRunner(
             options.smokeMode || !options.includeQuotaBurst -> SpikeStatus.MANUAL_REQUIRED
             else -> SpikeStatus.PASS
         }
-        val primary = status == SpikeStatus.PASS && reasoningCapRecommended == 40 && !usedSchemaFallback
+        // Spec 04 §1.5 & 07 §1.4: spike_s_a3_primary reflects S-A3's Stage 2 latency / reasoning_word_cap=40 decision,
+        // independent of S-A2's schema fallback flag (usedSchemaFallback).
+        val primary = status == SpikeStatus.PASS && reasoningCapRecommended == 40
 
         return SpikeRunRecord(
             spikeId = "S-A3",

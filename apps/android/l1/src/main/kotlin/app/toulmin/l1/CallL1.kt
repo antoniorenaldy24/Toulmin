@@ -44,6 +44,8 @@ data class L1CallResult<T>(
     val errorCode: String? = null,
     val errorMessage: String? = null,
     val rootCause: String? = null,
+    val busyRetries: Int = 0,
+    val busyWaitMs: Long = 0L,
 )
 
 @OptIn(PublicPreviewAPI::class)
@@ -74,7 +76,8 @@ fun classifyL1Error(t: Throwable): String {
 
 object CallL1 {
     private val defaultScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val BUSY_BACKOFF_MS = longArrayOf(250L, 500L, 1_000L)
+    // Spec 04 §1.3: Android BUSY backoff k = 0..4 -> 250 ms * 2^k * (1 + u), u in [-0.2, 0.2]
+    private val BUSY_BACKOFF_MS = longArrayOf(250L, 500L, 1_000L, 2_000L, 4_000L)
 
     suspend fun <T : Any> execute(
         deadlineMs: Long,
@@ -83,12 +86,15 @@ object CallL1 {
         clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
         retryOnBusy: Boolean = true,
         delayFn: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+        jitterFn: () -> Double = { 0.0 },
         onBusyRetry: (retryAttempt: Int, waitMs: Long) -> Unit = { _, _ -> },
         onDeadline: () -> Unit = {},
         onLateResult: (T, String, String?) -> Unit = { _, _, _ -> },
         block: suspend () -> Triple<T, String, String?>,
     ): L1CallResult<T> {
         val maxRetries = if (retryOnBusy) BUSY_BACKOFF_MS.size else 0
+        var totalBusyRetries = 0
+        var totalBusyWaitMs = 0L
         for (attempt in 0..maxRetries) {
             val result = executeOnce(
                 deadlineMs = deadlineMs,
@@ -100,13 +106,27 @@ object CallL1 {
                 block = block,
             )
             if (result.error != "BUSY" || !retryOnBusy || attempt >= BUSY_BACKOFF_MS.size || L1SessionState.localUnavailable) {
-                return result
+                return result.copy(
+                    busyRetries = totalBusyRetries,
+                    busyWaitMs = totalBusyWaitMs,
+                )
             }
-            val waitMs = BUSY_BACKOFF_MS[attempt]
+            val u = jitterFn().coerceIn(-0.2, 0.2)
+            val waitMs = kotlin.math.round(BUSY_BACKOFF_MS[attempt] * (1.0 + u)).toLong().coerceAtLeast(1L)
+            totalBusyRetries++
+            totalBusyWaitMs += waitMs
             onBusyRetry(attempt + 1, waitMs)
             delayFn(waitMs)
         }
-        return L1CallResult(null, null, "NONE", 0L, "BUSY")
+        return L1CallResult(
+            data = null,
+            rawText = null,
+            inferenceSource = "NONE",
+            ms = 0L,
+            error = "BUSY",
+            busyRetries = totalBusyRetries,
+            busyWaitMs = totalBusyWaitMs,
+        )
     }
 
     private suspend fun <T : Any> executeOnce(
