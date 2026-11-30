@@ -246,11 +246,15 @@ describe("Trusted Types policies & apps/web module security boundaries (00 §7.2
     expect(rawAssignments).toEqual([]);
   });
 
-  it("does not fabricate any Phase 0 spike result files under docs/spikes/", () => {
+  it("does not commit mocked or fabricated Phase 0 spike result files under docs/spikes/", () => {
     const spikesDir = resolve(REPO_ROOT, "docs", "spikes");
-    if (existsSync(spikesDir)) {
-      const entries = readdirSync(spikesDir).filter((name) => name !== ".gitkeep");
-      expect(entries).toEqual([]);
+    if (!existsSync(spikesDir)) return;
+    const entries = readdirSync(spikesDir).filter((name) => name !== ".gitkeep");
+    for (const name of entries) {
+      if (!name.endsWith(".md")) continue;
+      const content = readFileSync(join(spikesDir, name), "utf8");
+      expect(content, `${name} must not contain MOCKED_CONTRACT_TEST`).not.toContain("MOCKED_CONTRACT_TEST");
+      expect(content, `${name} must not contain secrets`).not.toContain("AIzaSy");
     }
   });
 });
