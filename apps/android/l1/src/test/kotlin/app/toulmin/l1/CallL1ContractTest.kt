@@ -287,4 +287,32 @@ class CallL1ContractTest {
         assertTrue(flatDecoded.isSuccess, flatDecoded.exceptionOrNull()?.message)
         assertTrue(flatDecoded.getOrNull()?.contains(""""s4_worth":"HIGH"""") == true)
     }
+
+    @Test
+    fun `BundledRuntimeConfig and AndroidOutputCaps match locked Phase 0B constants`() {
+        assertEquals(40, BundledRuntimeConfig.REASONING_WORD_CAP)
+        assertEquals(30_000L, BundledRuntimeConfig.L1_DEADLINE_MS)
+        assertEquals(120_000L, BundledRuntimeConfig.L1_SETTLE_CEILING_MS)
+        assertEquals("ON_SETTLE", BundledRuntimeConfig.L1_SLOT_RELEASE)
+        assertEquals(0.25, BundledRuntimeConfig.BM25_MIN_COV)
+        assertEquals("p2.1", BundledRuntimeConfig.PROMPT_VERSION)
+        assertFalse(BundledRuntimeConfig.SPIKE_S_A1_PRIMARY)
+        assertFalse(BundledRuntimeConfig.SPIKE_S_A2_PRIMARY)
+        assertTrue(BundledRuntimeConfig.SPIKE_S_A3_PRIMARY)
+        assertTrue(BundledRuntimeConfig.USE_FLAT_SCHEMA_FALLBACK)
+        assertTrue(BundledRuntimeConfig.USE_B5_TEXT_JSON_FALLBACK)
+
+        assertEquals(50, AndroidOutputCaps.forSchema("TriageFlatV1"))
+        assertEquals(212, AndroidOutputCaps.forSchema("VerdictFlatV1"))
+        assertEquals(196, AndroidOutputCaps.forSchema("VerdictFlatV1_cap30"))
+        assertEquals(196, AndroidOutputCaps.forSchema("VerdictV1_cap30"))
+        assertEquals(145, AndroidOutputCaps.forSchema("B5CheckV1"))
+        assertEquals(145, AndroidOutputCaps.forSchema("B5CheckV1_text_json"))
+        assertEquals(71, AndroidOutputCaps.forSchema("O2PhysicalExtractFlatV1"))
+
+        assertEquals("TriageFlatV1", BundledRuntimeConfig.activeSchemaIdFor("TriageV1"))
+        assertEquals("VerdictFlatV1", BundledRuntimeConfig.activeSchemaIdFor("VerdictV1"))
+        assertEquals("B5CheckV1_text_json", BundledRuntimeConfig.activeSchemaIdFor("B5CheckV1"))
+        assertEquals("O2PhysicalExtractFlatV1", BundledRuntimeConfig.activeSchemaIdFor("O2PhysicalExtractV1"))
+    }
 }

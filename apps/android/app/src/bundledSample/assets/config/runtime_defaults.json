@@ -1,0 +1,40 @@
+{
+  "cloud_model": "gemini-3.8-flash",
+  "prompt_version": "p2.1",
+  "reasoning_word_cap": 40,
+  "kill_switch_cloud": false,
+  "probe_set_version": "p2",
+  "min_probe_agreement": 0.8,
+  "l2_max_inflight": 2,
+  "bm25_min_cov": 0.25,
+  "l1_deadline_ms": {
+    "web": 20000,
+    "android": 30000
+  },
+  "l1_slot_release": "ON_SETTLE",
+  "l1_settle_ceiling_ms": 120000,
+  "b4_counts_in_review": true,
+  "sample_pool_global": 20,
+  "o2_grid_enabled": false,
+  "audit_enabled_web": true,
+  "show_local_supports_default": false,
+  "device_profile_default": "android_aicore_preview",
+  "embedded_tier_a_hash": "b5e62a6628776be70b1b6d51326694ee7d345a3362bb894dc3240ea00035afe8",
+  "spike_flags": {
+    "spike_s_a1_primary": false,
+    "spike_s_a2_primary": false,
+    "spike_s_a3_primary": true,
+    "spike_s_a4_primary": true,
+    "spike_s_a5_primary": true,
+    "spike_s_n4_primary": true
+  },
+  "android_output_caps": {
+    "TriageFlatV1": 50,
+    "VerdictFlatV1": 212,
+    "VerdictFlatV1_cap30": 196,
+    "VerdictV1_cap30": 196,
+    "B5CheckV1": 145,
+    "B5CheckV1_text_json": 145,
+    "O2PhysicalExtractFlatV1": 71
+  }
+}

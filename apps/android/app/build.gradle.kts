@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -67,6 +69,66 @@ android {
         }
     }
 
+    val generatedCopyAssetsDir = layout.buildDirectory.dir("generated/toulmin-copy/bundledSample/assets")
+    sourceSets {
+        getByName("bundledSample") {
+            assets.srcDir(generatedCopyAssetsDir)
+        }
+    }
+
+    val copySotDir = rootProject.projectDir.resolve("../../packages/copy").canonicalFile
+    val generateCopyAssetsForBundledSample by tasks.registering {
+        inputs.dir(copySotDir)
+        outputs.dir(generatedCopyAssetsDir)
+        doLast {
+            val outRoot = generatedCopyAssetsDir.get().asFile
+            val outCopyDir = outRoot.resolve("copy")
+            outCopyDir.mkdirs()
+            val files = listOf("en.json", "tokens.json", "glyphs.json")
+            val digest = MessageDigest.getInstance("SHA-256")
+            val manifestEntries = files.joinToString(",\n") { name ->
+                val src = copySotDir.resolve(name)
+                require(src.isFile) { "Missing copy SSOT file: $src" }
+                val bytes = src.readBytes()
+                outCopyDir.resolve(name).writeBytes(bytes)
+                val sha = digest.digest(bytes).joinToString("") { b: Byte -> "%02x".format(b) }
+                digest.reset()
+                """    "$name": "$sha""""
+            }
+            outCopyDir.resolve("manifest.json").writeText(
+                "{\n  \"files\": {\n$manifestEntries\n  }\n}\n",
+                Charsets.UTF_8,
+            )
+        }
+    }
+
+    tasks.named("preBuild") {
+        dependsOn(generateCopyAssetsForBundledSample)
+    }
+    tasks.matching { it.name.contains("Assets") && it.name != "generateCopyAssetsForBundledSample" }.configureEach {
+        dependsOn(generateCopyAssetsForBundledSample)
+    }
+
+    val includeReleaseGoogleServices =
+        project.findProperty("toulmin.includeReleaseGoogleServices")?.toString() == "true"
+    if (!includeReleaseGoogleServices) {
+        tasks.matching { it.name.contains("ReleaseGoogleServices") }.configureEach {
+            enabled = false
+        }
+        val cleanStaleReleaseGoogleServicesRes by tasks.registering {
+            doLast {
+                layout.buildDirectory.dir("generated/res/processBundledSampleReleaseGoogleServices").get().asFile.deleteRecursively()
+            }
+        }
+        tasks.matching {
+            it.name.startsWith("mergeBundledSampleRelease") ||
+                it.name.startsWith("mapBundledSampleRelease") ||
+                it.name.startsWith("packageBundledSampleRelease")
+        }.configureEach {
+            dependsOn(cleanStaleReleaseGoogleServicesRes)
+        }
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -80,6 +142,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core-l0"))
+    implementation(project(":data"))
     implementation(project(":spike-core"))
     implementation(project(":l1"))
 
@@ -101,6 +164,7 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
+    mustRunAfter(tasks.matching { it.name == "assembleBundledSampleDebug" || it.name == "assembleBundledSampleRelease" })
     useJUnitPlatform()
     systemProperty(
         "toulmin.repoRoot",

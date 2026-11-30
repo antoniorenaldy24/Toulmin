@@ -68,4 +68,4 @@
 
 ### Manual Checklist Note
 
-- [ ] **sn4-screenshot-android:** Capture clean binary PNG screenshot via `adb shell screencap -p /sdcard/sn4.png && adb pull` before Phase 0/Phase 3 screenshot gate (`07` §1.3 *Screenshots committed*; the initial `sn4-xiaomi15tpro.png` capture via PowerShell `adb exec-out ... >` was corrupted by Windows UTF-16LE redirection and omitted from git).
+- [x] **sn4-screenshot-android:** Committed verified binary PNG screenshot [sn4-xiaomi15tpro.png](./sn4-xiaomi15tpro.png) (`384,112` bytes, `PNG` signature `89 50 4E 47 0D 0A 1A 0A`) captured from the Xiaomi 15T Pro showing `S-N4` `baseModelName=nano-v4-fast` (`aicoreVersionCode=545582`).

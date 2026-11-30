@@ -1,0 +1,938 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "e9bcd94f35f87ae2c17f5167eaf41b47",
+    "entities": [
+      {
+        "tableName": "quant_tuples",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`tuple_id` TEXT NOT NULL, `doc_id` TEXT NOT NULL, `claim_id` TEXT, `sentence_hash` TEXT NOT NULL, `occurrence` INTEGER NOT NULL, `section` TEXT NOT NULL, `metric_class` TEXT NOT NULL, `key_lemmas` TEXT NOT NULL, `value_raw` TEXT NOT NULL, `unit_raw` TEXT NOT NULL, `value_norm` REAL, `value_lo` REAL, `value_hi` REAL, `sig_digits` INTEGER NOT NULL, `p_comparator` TEXT, `unit_canon` TEXT NOT NULL, `source` TEXT NOT NULL, `span_start` INTEGER NOT NULL, `span_end` INTEGER NOT NULL, `window_text` TEXT NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`tuple_id`))",
+        "fields": [
+          {
+            "fieldPath": "tupleId",
+            "columnName": "tuple_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "docId",
+            "columnName": "doc_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "claimId",
+            "columnName": "claim_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sentenceHash",
+            "columnName": "sentence_hash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "occurrence",
+            "columnName": "occurrence",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "section",
+            "columnName": "section",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metricClass",
+            "columnName": "metric_class",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyLemmas",
+            "columnName": "key_lemmas",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "valueRaw",
+            "columnName": "value_raw",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unitRaw",
+            "columnName": "unit_raw",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "valueNorm",
+            "columnName": "value_norm",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "valueLo",
+            "columnName": "value_lo",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "valueHi",
+            "columnName": "value_hi",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "sigDigits",
+            "columnName": "sig_digits",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pComparator",
+            "columnName": "p_comparator",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "unitCanon",
+            "columnName": "unit_canon",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "spanStart",
+            "columnName": "span_start",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "spanEnd",
+            "columnName": "span_end",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "windowText",
+            "columnName": "window_text",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "tuple_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_qt_doc_class",
+            "unique": false,
+            "columnNames": [
+              "doc_id",
+              "metric_class"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_qt_doc_class` ON `${TABLE_NAME}` (`doc_id`, `metric_class`)"
+          },
+          {
+            "name": "ix_qt_sentence",
+            "unique": false,
+            "columnNames": [
+              "doc_id",
+              "sentence_hash",
+              "occurrence"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_qt_sentence` ON `${TABLE_NAME}` (`doc_id`, `sentence_hash`, `occurrence`)"
+          }
+        ]
+      },
+      {
+        "tableName": "quant_tuples_fts",
+        "createSql": "CREATE VIRTUAL TABLE IF NOT EXISTS `${TABLE_NAME}` USING FTS4(`key_lemmas` TEXT NOT NULL, content=`quant_tuples`)",
+        "fields": [
+          {
+            "fieldPath": "keyLemmas",
+            "columnName": "key_lemmas",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": []
+        },
+        "ftsVersion": "FTS4",
+        "ftsOptions": {
+          "tokenizer": "simple",
+          "tokenizerArgs": [],
+          "contentTable": "quant_tuples",
+          "languageIdColumnName": "",
+          "matchInfo": "FTS4",
+          "notIndexedColumns": [],
+          "prefixSizes": [],
+          "preferredOrder": "ASC"
+        },
+        "contentSyncTriggers": [
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_quant_tuples_fts_BEFORE_UPDATE BEFORE UPDATE ON `quant_tuples` BEGIN DELETE FROM `quant_tuples_fts` WHERE `docid`=OLD.`rowid`; END",
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_quant_tuples_fts_BEFORE_DELETE BEFORE DELETE ON `quant_tuples` BEGIN DELETE FROM `quant_tuples_fts` WHERE `docid`=OLD.`rowid`; END",
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_quant_tuples_fts_AFTER_UPDATE AFTER UPDATE ON `quant_tuples` BEGIN INSERT INTO `quant_tuples_fts`(`docid`, `key_lemmas`) VALUES (NEW.`rowid`, NEW.`key_lemmas`); END",
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_quant_tuples_fts_AFTER_INSERT AFTER INSERT ON `quant_tuples` BEGIN INSERT INTO `quant_tuples_fts`(`docid`, `key_lemmas`) VALUES (NEW.`rowid`, NEW.`key_lemmas`); END"
+        ]
+      },
+      {
+        "tableName": "b5_checks",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`pair_key` TEXT NOT NULL, `tuple_a` TEXT NOT NULL, `tuple_b` TEXT NOT NULL, `verdict` TEXT NOT NULL, `provenance` TEXT NOT NULL, `checked_at` INTEGER NOT NULL, PRIMARY KEY(`pair_key`))",
+        "fields": [
+          {
+            "fieldPath": "pairKey",
+            "columnName": "pair_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tupleA",
+            "columnName": "tuple_a",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tupleB",
+            "columnName": "tuple_b",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "verdict",
+            "columnName": "verdict",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "provenance",
+            "columnName": "provenance",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "checkedAt",
+            "columnName": "checked_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "pair_key"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_b5_a",
+            "unique": false,
+            "columnNames": [
+              "tuple_a"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_b5_a` ON `${TABLE_NAME}` (`tuple_a`)"
+          },
+          {
+            "name": "ix_b5_b",
+            "unique": false,
+            "columnNames": [
+              "tuple_b"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_b5_b` ON `${TABLE_NAME}` (`tuple_b`)"
+          }
+        ]
+      },
+      {
+        "tableName": "results",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`result_key` TEXT NOT NULL, `kind` TEXT NOT NULL, `normalized_claim_hash` TEXT, `ref_id` TEXT, `decided_at` INTEGER NOT NULL, `json` TEXT NOT NULL, PRIMARY KEY(`result_key`))",
+        "fields": [
+          {
+            "fieldPath": "resultKey",
+            "columnName": "result_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "normalizedClaimHash",
+            "columnName": "normalized_claim_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "refId",
+            "columnName": "ref_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "decidedAt",
+            "columnName": "decided_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "json",
+            "columnName": "json",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "result_key"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_results_lookup",
+            "unique": false,
+            "columnNames": [
+              "kind",
+              "normalized_claim_hash",
+              "ref_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_results_lookup` ON `${TABLE_NAME}` (`kind`, `normalized_claim_hash`, `ref_id`)"
+          }
+        ]
+      },
+      {
+        "tableName": "evidence_units",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`chunk_id` TEXT NOT NULL, `ref_id` TEXT NOT NULL, `source_kind` TEXT NOT NULL, `section` TEXT NOT NULL, `ordinal` INTEGER NOT NULL, `raw_text` TEXT NOT NULL, `sanitized_text` TEXT NOT NULL, `flagged_injection` INTEGER NOT NULL, `pattern_ids` TEXT NOT NULL, `evidence_version` TEXT NOT NULL, `byte_size` INTEGER NOT NULL, `is_bundled` INTEGER NOT NULL, `last_used_at` INTEGER NOT NULL, PRIMARY KEY(`chunk_id`))",
+        "fields": [
+          {
+            "fieldPath": "chunkId",
+            "columnName": "chunk_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "refId",
+            "columnName": "ref_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceKind",
+            "columnName": "source_kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "section",
+            "columnName": "section",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ordinal",
+            "columnName": "ordinal",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rawText",
+            "columnName": "raw_text",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sanitizedText",
+            "columnName": "sanitized_text",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "flaggedInjection",
+            "columnName": "flagged_injection",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "patternIds",
+            "columnName": "pattern_ids",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "evidenceVersion",
+            "columnName": "evidence_version",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "byteSize",
+            "columnName": "byte_size",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isBundled",
+            "columnName": "is_bundled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastUsedAt",
+            "columnName": "last_used_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "chunk_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_evidence_ref",
+            "unique": false,
+            "columnNames": [
+              "ref_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_evidence_ref` ON `${TABLE_NAME}` (`ref_id`)"
+          },
+          {
+            "name": "ix_evidence_bundled_lru",
+            "unique": false,
+            "columnNames": [
+              "is_bundled",
+              "last_used_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_evidence_bundled_lru` ON `${TABLE_NAME}` (`is_bundled`, `last_used_at`)"
+          }
+        ]
+      },
+      {
+        "tableName": "evidence_fts",
+        "createSql": "CREATE VIRTUAL TABLE IF NOT EXISTS `${TABLE_NAME}` USING FTS4(`sanitized_text` TEXT NOT NULL, `section` TEXT NOT NULL, `ref_id` TEXT NOT NULL, content=`evidence_units`)",
+        "fields": [
+          {
+            "fieldPath": "sanitizedText",
+            "columnName": "sanitized_text",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "section",
+            "columnName": "section",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "refId",
+            "columnName": "ref_id",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": []
+        },
+        "ftsVersion": "FTS4",
+        "ftsOptions": {
+          "tokenizer": "simple",
+          "tokenizerArgs": [],
+          "contentTable": "evidence_units",
+          "languageIdColumnName": "",
+          "matchInfo": "FTS4",
+          "notIndexedColumns": [],
+          "prefixSizes": [],
+          "preferredOrder": "ASC"
+        },
+        "contentSyncTriggers": [
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_evidence_fts_BEFORE_UPDATE BEFORE UPDATE ON `evidence_units` BEGIN DELETE FROM `evidence_fts` WHERE `docid`=OLD.`rowid`; END",
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_evidence_fts_BEFORE_DELETE BEFORE DELETE ON `evidence_units` BEGIN DELETE FROM `evidence_fts` WHERE `docid`=OLD.`rowid`; END",
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_evidence_fts_AFTER_UPDATE AFTER UPDATE ON `evidence_units` BEGIN INSERT INTO `evidence_fts`(`docid`, `sanitized_text`, `section`, `ref_id`) VALUES (NEW.`rowid`, NEW.`sanitized_text`, NEW.`section`, NEW.`ref_id`); END",
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_evidence_fts_AFTER_INSERT AFTER INSERT ON `evidence_units` BEGIN INSERT INTO `evidence_fts`(`docid`, `sanitized_text`, `section`, `ref_id`) VALUES (NEW.`rowid`, NEW.`sanitized_text`, NEW.`section`, NEW.`ref_id`); END"
+        ]
+      },
+      {
+        "tableName": "ref_facts",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`ref_id` TEXT NOT NULL, `doc_id` TEXT NOT NULL, `citation_key` TEXT NOT NULL, `doi` TEXT, `title` TEXT NOT NULL, `authors_json` TEXT NOT NULL, `year` INTEGER, `bib_status` TEXT NOT NULL, `retracted` INTEGER NOT NULL, `check_metadata` INTEGER NOT NULL, `evidence_version` TEXT NOT NULL, `has_evidence` INTEGER NOT NULL, `licence` TEXT, `updated_seq` INTEGER NOT NULL, `last_used_at` INTEGER NOT NULL, PRIMARY KEY(`ref_id`))",
+        "fields": [
+          {
+            "fieldPath": "refId",
+            "columnName": "ref_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "docId",
+            "columnName": "doc_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "citationKey",
+            "columnName": "citation_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "doi",
+            "columnName": "doi",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "authorsJson",
+            "columnName": "authors_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "year",
+            "columnName": "year",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "bibStatus",
+            "columnName": "bib_status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "retracted",
+            "columnName": "retracted",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "checkMetadata",
+            "columnName": "check_metadata",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "evidenceVersion",
+            "columnName": "evidence_version",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hasEvidence",
+            "columnName": "has_evidence",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "licence",
+            "columnName": "licence",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "updatedSeq",
+            "columnName": "updated_seq",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastUsedAt",
+            "columnName": "last_used_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "ref_id"
+          ]
+        }
+      },
+      {
+        "tableName": "ledger_documents",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`doc_id` TEXT NOT NULL, `title` TEXT NOT NULL, `source_format` TEXT NOT NULL, `document_kind` TEXT NOT NULL, `is_bundled_sample` INTEGER NOT NULL, `source_text` TEXT NOT NULL, `bib_text` TEXT NOT NULL, `routing_table_version` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`doc_id`))",
+        "fields": [
+          {
+            "fieldPath": "docId",
+            "columnName": "doc_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceFormat",
+            "columnName": "source_format",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "documentKind",
+            "columnName": "document_kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isBundledSample",
+            "columnName": "is_bundled_sample",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceText",
+            "columnName": "source_text",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bibText",
+            "columnName": "bib_text",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "routingTableVersion",
+            "columnName": "routing_table_version",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "doc_id"
+          ]
+        }
+      },
+      {
+        "tableName": "ledger_entries",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`claim_id` TEXT NOT NULL, `doc_id` TEXT NOT NULL, `occurrence_index` INTEGER NOT NULL, `clause_index` INTEGER NOT NULL, `normalized_claim_hash` TEXT NOT NULL, `entry_json` TEXT NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`claim_id`))",
+        "fields": [
+          {
+            "fieldPath": "claimId",
+            "columnName": "claim_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "docId",
+            "columnName": "doc_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "occurrenceIndex",
+            "columnName": "occurrence_index",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "clauseIndex",
+            "columnName": "clause_index",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "normalizedClaimHash",
+            "columnName": "normalized_claim_hash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entryJson",
+            "columnName": "entry_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "claim_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_entries_doc_order",
+            "unique": false,
+            "columnNames": [
+              "doc_id",
+              "occurrence_index",
+              "clause_index"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_entries_doc_order` ON `${TABLE_NAME}` (`doc_id`, `occurrence_index`, `clause_index`)"
+          }
+        ]
+      },
+      {
+        "tableName": "author_overrides",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`claim_id` TEXT NOT NULL, `normalized_claim_hash` TEXT NOT NULL, `ref_ids_key` TEXT NOT NULL, `dismissed_state` TEXT, `basis` TEXT, `capture_id` TEXT, `note` TEXT, `seq` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, PRIMARY KEY(`claim_id`))",
+        "fields": [
+          {
+            "fieldPath": "claimId",
+            "columnName": "claim_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "normalizedClaimHash",
+            "columnName": "normalized_claim_hash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "refIdsKey",
+            "columnName": "ref_ids_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dismissedState",
+            "columnName": "dismissed_state",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "basis",
+            "columnName": "basis",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "captureId",
+            "columnName": "capture_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "note",
+            "columnName": "note",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "seq",
+            "columnName": "seq",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "claim_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_overrides_target",
+            "unique": false,
+            "columnNames": [
+              "normalized_claim_hash",
+              "ref_ids_key"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_overrides_target` ON `${TABLE_NAME}` (`normalized_claim_hash`, `ref_ids_key`)"
+          }
+        ]
+      },
+      {
+        "tableName": "physical_captures",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`capture_id` TEXT NOT NULL, `doc_id` TEXT NOT NULL, `linked_ref_id` TEXT, `kind` TEXT NOT NULL, `photo_sha256` TEXT NOT NULL, `page_label` TEXT NOT NULL, `row_crop_sha256` TEXT, `ocr_text` TEXT NOT NULL, `tilt_degrees` REAL NOT NULL, `byte_size` INTEGER NOT NULL, `confirmed_by_author_at` INTEGER, `created_at` INTEGER NOT NULL, PRIMARY KEY(`capture_id`))",
+        "fields": [
+          {
+            "fieldPath": "captureId",
+            "columnName": "capture_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "docId",
+            "columnName": "doc_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "linkedRefId",
+            "columnName": "linked_ref_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "photoSha256",
+            "columnName": "photo_sha256",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pageLabel",
+            "columnName": "page_label",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rowCropSha256",
+            "columnName": "row_crop_sha256",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "ocrText",
+            "columnName": "ocr_text",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tiltDegrees",
+            "columnName": "tilt_degrees",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "byteSize",
+            "columnName": "byte_size",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "confirmedByAuthorAt",
+            "columnName": "confirmed_by_author_at",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "capture_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_captures_doc_created",
+            "unique": false,
+            "columnNames": [
+              "doc_id",
+              "created_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_captures_doc_created` ON `${TABLE_NAME}` (`doc_id`, `created_at`)"
+          }
+        ]
+      },
+      {
+        "tableName": "probe_runs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`probe_id` TEXT NOT NULL, `device_profile` TEXT NOT NULL, `probe_letter` TEXT NOT NULL, `expected_letter` TEXT NOT NULL, `raw_verdict` TEXT NOT NULL, `ran_at` INTEGER NOT NULL, PRIMARY KEY(`probe_id`))",
+        "fields": [
+          {
+            "fieldPath": "probeId",
+            "columnName": "probe_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceProfile",
+            "columnName": "device_profile",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "probeLetter",
+            "columnName": "probe_letter",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expectedLetter",
+            "columnName": "expected_letter",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rawVerdict",
+            "columnName": "raw_verdict",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ranAt",
+            "columnName": "ran_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "probe_id"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e9bcd94f35f87ae2c17f5167eaf41b47')"
+    ]
+  }
+}

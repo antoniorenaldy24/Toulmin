@@ -27,6 +27,7 @@ class AndroidModuleBoundaryTest {
     fun `only l1 module imports com-google-firebase-ai`() {
         val restrictedRoots = listOf(
             repoRoot.resolve("apps/android/core-l0/src/main"),
+            repoRoot.resolve("apps/android/data/src/main"),
             repoRoot.resolve("apps/android/spike-core/src/main"),
             repoRoot.resolve("apps/android/app/src/main"),
         )
@@ -44,11 +45,14 @@ class AndroidModuleBoundaryTest {
     }
 
     @Test
-    fun `main sources contain zero debug tokens, secrets, or hardcoded calendar dates`() {
+    fun `main sources and bundledSample assets contain zero debug tokens, secrets, or hardcoded calendar dates`() {
         val mainRoots = listOf(
+            repoRoot.resolve("apps/android/core-l0/src/main"),
+            repoRoot.resolve("apps/android/data/src/main"),
             repoRoot.resolve("apps/android/l1/src/main"),
             repoRoot.resolve("apps/android/spike-core/src/main"),
             repoRoot.resolve("apps/android/app/src/main"),
+            repoRoot.resolve("apps/android/app/src/bundledSample/assets"),
         )
         val forbiddenTokens = listOf(
             "debug" + "Token",
@@ -59,23 +63,28 @@ class AndroidModuleBoundaryTest {
         val isoDatePattern = Regex("""\b20\d{2}-\d{2}-\d{2}\b""")
 
         for (root in mainRoots) {
+            if (!Files.exists(root)) continue
             Files.walk(root).use { stream ->
-                stream.filter { it.toString().endsWith(".kt") || it.toString().endsWith(".xml") }
-                    .forEach { file ->
-                        val content = readUtf8(file)
-                        for (tok in forbiddenTokens) {
-                            assertFalse(
-                                content.contains(tok),
-                                "Forbidden token '$tok' found in $file (AC-SEC-15)",
-                            )
-                        }
-                        if (file.toString().endsWith(".kt")) {
-                            assertFalse(
-                                isoDatePattern.containsMatchIn(content),
-                                "Hardcoded ISO date literal found in $file (00 §7.4)",
-                            )
-                        }
+                stream.filter { Files.isRegularFile(it) }.forEach { file ->
+                    val pStr = file.toString()
+                    val isCodeOrXml = pStr.endsWith(".kt") || pStr.endsWith(".xml")
+                    val isBundledAsset = pStr.replace('\\', '/').contains("/src/bundledSample/assets/")
+                    if (!isCodeOrXml && !isBundledAsset) return@forEach
+
+                    val content = readUtf8(file)
+                    for (tok in forbiddenTokens) {
+                        assertFalse(
+                            content.contains(tok),
+                            "Forbidden token '$tok' found in $file (AC-SEC-15)",
+                        )
                     }
+                    if (pStr.endsWith(".kt") || isBundledAsset) {
+                        assertFalse(
+                            isoDatePattern.containsMatchIn(content),
+                            "Hardcoded ISO date literal found in $file (00 §7.4)",
+                        )
+                    }
+                }
             }
         }
     }
@@ -92,7 +101,7 @@ class AndroidModuleBoundaryTest {
     }
 
     @Test
-    fun `built bundledSample APKs preserve core-l0 Tier A resources, p2_1 prompts, and zero debug providers in DEX and Manifest`() {
+    fun `built bundledSample APKs preserve core-l0 Tier A resources, p2_1 prompts, and zero debug providers or secrets`() {
         val coreAssets = listOf("unicode_15_1.bin", "norm_table.json", "porter_v1.json", "bm25_min_cov.json", "wordlist_en.txt")
         for (name in coreAssets) {
             val expected = sha256hexBytes(Files.readAllBytes(repoRoot.resolve("packages/core-l0/$name")))
@@ -114,13 +123,15 @@ class AndroidModuleBoundaryTest {
             "debug" + "Token",
             "DebugAppCheck" + "ProviderFactory",
             "FIREBASE_APPCHECK_" + "DEBUG_TOKEN",
-            "AIzaSy",
         )
         val forbiddenReleaseOnlyStrings = listOf(
             "FirebaseFirestore",
             "FirebaseFunctions",
             "FirebaseAppCheckDebugRegistrar",
+            "AIzaSy",
+            "toulmin-staging",
         )
+        val isoDatePattern = Regex("""\b20\d{2}-\d{2}-\d{2}\b""")
 
         for ((variant, apkPath) in existingApks) {
             ZipFile(apkPath.toFile()).use { zip ->
@@ -142,18 +153,64 @@ class AndroidModuleBoundaryTest {
                 }
                 assertTrue(zip.getEntry("assets/prompts/p2.1/manifest.json") != null, "Missing prompt manifest.json in $variant APK")
 
+                val copyFiles = listOf("en.json", "tokens.json", "glyphs.json")
+                for (name in copyFiles) {
+                    val entry = zip.getEntry("assets/copy/$name")
+                    assertTrue(entry != null, "Missing copy asset 'assets/copy/$name' in $variant APK")
+                    val expected = sha256hexBytes(Files.readAllBytes(repoRoot.resolve("packages/copy/$name")))
+                    val actual = sha256hexBytes(zip.getInputStream(entry).use { it.readBytes() })
+                    assertEquals(expected, actual, "$variant APK copy asset SHA-256 mismatch for $name")
+                }
+                assertTrue(zip.getEntry("assets/copy/manifest.json") != null, "Missing copy manifest.json in $variant APK")
+
+                val bundledAssets = listOf(
+                    "config/routing_table.json",
+                    "config/runtime_defaults.json",
+                    "sample/sample.tex",
+                    "sample/sample.bib",
+                    "sample/sample_bundle.json",
+                )
+                for (rel in bundledAssets) {
+                    val entry = zip.getEntry("assets/$rel")
+                    assertTrue(entry != null, "Missing bundled asset 'assets/$rel' in $variant APK")
+                    val srcPath = repoRoot.resolve("apps/android/app/src/bundledSample/assets/$rel")
+                    val expected = sha256hexBytes(Files.readAllBytes(srcPath))
+                    val actual = sha256hexBytes(zip.getInputStream(entry).use { it.readBytes() })
+                    assertEquals(expected, actual, "$variant APK asset SHA-256 mismatch for $rel")
+                }
+
                 val entries = zip.entries().toList()
-                val dexOrManifest = entries.filter { it.name.endsWith(".dex") || it.name == "AndroidManifest.xml" }
-                assertTrue(dexOrManifest.any { it.name.endsWith(".dex") }, "Expected classes*.dex in $variant APK")
-                for (entry in dexOrManifest) {
-                    val text = zip.getInputStream(entry).use { it.readBytes() }.toString(Charsets.US_ASCII)
+                val scannableEntries = entries.filter {
+                    it.name.endsWith(".dex") ||
+                        it.name == "AndroidManifest.xml" ||
+                        it.name == "resources.arsc" ||
+                        it.name.startsWith("assets/")
+                }
+                assertTrue(scannableEntries.any { it.name.endsWith(".dex") }, "Expected classes*.dex in $variant APK")
+                assertTrue(scannableEntries.any { it.name == "resources.arsc" }, "Expected resources.arsc in $variant APK")
+                for (entry in scannableEntries) {
+                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                    val utf8Text = bytes.toString(Charsets.UTF_8)
+                    val utf16LeText = bytes.toString(Charsets.UTF_16LE)
                     for (tok in forbiddenApkStrings) {
-                        assertFalse(text.contains(tok), "Forbidden token '$tok' in $variant APK ${entry.name}")
+                        assertFalse(
+                            utf8Text.contains(tok) || utf16LeText.contains(tok),
+                            "Forbidden token '$tok' in $variant APK ${entry.name}",
+                        )
                     }
                     if (variant == "release") {
                         for (tok in forbiddenReleaseOnlyStrings) {
-                            assertFalse(text.contains(tok), "Forbidden release DEX literal '$tok' in ${entry.name}")
+                            assertFalse(
+                                utf8Text.contains(tok) || utf16LeText.contains(tok),
+                                "Forbidden release literal '$tok' in $variant APK ${entry.name}",
+                            )
                         }
+                    }
+                    if (entry.name.startsWith("assets/")) {
+                        assertFalse(
+                            isoDatePattern.containsMatchIn(utf8Text),
+                            "Hardcoded ISO date literal in $variant APK asset ${entry.name} (00 §7.4)",
+                        )
                     }
                 }
             }

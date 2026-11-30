@@ -305,7 +305,7 @@ The video uses the built-in **Sample Manuscript** [06 › Sample Manuscript cont
 | Contradicting claim (number) | Item 4: 37 % in the claim vs 23 % in the abstract; grounded | PC Ryzen 7, 0:35–1:05 | Variant A: dotted hint, then red with quote and Search Suggestions; Variant B: waiting, then red |
 | Contradicting claim (direction) | Item 5: increase vs decrease; grounded | PC Ryzen 7 (sent in the same one-click run; its card is not opened) | Red after the cloud check |
 | Full-text-only claim | A claim supported only by a detail of the cited paper's open-access full text | Phone ledger (available for O1; not narrated) | "Checked on this phone (unconfirmed)" after O1 |
-| B5 sample-size mismatch | Item 7: 48 participants in Methods vs 46 in Results | PC Ryzen 7, visible in the editor during 1:05–1:20 (not narrated) | Purple "≠" badges |
+| B5 sample-size mismatch | Item 7: 48 participants in Abstract vs 46 in Results | PC Ryzen 7, visible in the editor during 1:05–1:20 (not narrated) | Purple "≠" badges |
 | Printed-table claim | A claim whose value appears only in a printed table of the cited paper (printable page in `/docs/demo/printed_table.pdf`) | Xiaomi 15T Pro, 1:20–1:55 | Green "Supported (printed source)" after both confirmations |
 | Lab-note value | A value that also appears in a typed lab note (printable page in `/docs/demo/lab_note.pdf`) | Phone ledger (available for O3; not narrated) | "Matches your lab note ({pageLabel})." |
 | Clean paragraph | Three claims paraphrasing their cited abstracts | PC Ryzen 7 (sent in the one-click run; not opened) | Green after the cloud check |

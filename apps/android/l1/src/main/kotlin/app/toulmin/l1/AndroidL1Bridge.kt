@@ -148,7 +148,8 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
         }
 
         val callOutcome = CallL1.execute<String>(
-            deadlineMs = 30_000L,
+            deadlineMs = BundledRuntimeConfig.L1_DEADLINE_MS,
+            settleCeilingMs = BundledRuntimeConfig.L1_SETTLE_CEILING_MS,
             retryOnBusy = retryOnBusy,
             jitterFn = { Random.nextDouble(-0.2, 0.2) },
             onBusyRetry = { attempt, waitMs ->
@@ -231,7 +232,8 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
         }
 
         val callOutcome = CallL1.execute<String>(
-            deadlineMs = 30_000L,
+            deadlineMs = BundledRuntimeConfig.L1_DEADLINE_MS,
+            settleCeilingMs = BundledRuntimeConfig.L1_SETTLE_CEILING_MS,
             retryOnBusy = retryOnBusy,
             jitterFn = { Random.nextDouble(-0.2, 0.2) },
             onBusyRetry = { attempt, waitMs ->
@@ -350,7 +352,8 @@ class AndroidL1Bridge(private val context: Context) : L1SpikeDriver {
     ): L1StreamTimingOutcome? {
         if (!hasFirebaseApp() || tier == L1Tier.NONE) return null
         val callOutcome = CallL1.execute<StreamAttemptMetrics>(
-            deadlineMs = 30_000L,
+            deadlineMs = BundledRuntimeConfig.L1_DEADLINE_MS,
+            settleCeilingMs = BundledRuntimeConfig.L1_SETTLE_CEILING_MS,
             retryOnBusy = true,
             jitterFn = { Random.nextDouble(-0.2, 0.2) },
             onBusyRetry = { attempt, waitMs ->

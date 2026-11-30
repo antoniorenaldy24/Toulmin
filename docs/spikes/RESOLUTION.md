@@ -128,7 +128,7 @@ Every Tier A / pre-decode marker in `00` §3.3 has been verified locally on targ
 
 1. **`PENDING_BLAZE` Unblock Sequence:** Once GCP billing approves Blaze, execute `BE-1..BE-4`, `S-W6` staging CSP + `/rw` CORS (`toulmin-staging`), `S-W7` `PREFER_ON_DEVICE -> IN_CLOUD`, `S-W9` (`AltSourcesV1` + `googleSearch`), `S-L2` (`gemini-3.8-flash`), `S-SC` (spend caps + 4 gross-cost budgets + breakers + grounding SKU pricing), `S-RP` live replay checks, and `S-P2..S-P4` on iPhone 13 Pro Max (`BE-5` at Phase 2 entry).
 2. **Manual Artifact & Pre-`R1-E` Local Follow-Ups (`S-N4`, `S-A1`/`S-A3`):**
-   - Commit clean screenshots for `S-N4` (`07` §1.3 *Screenshots committed*): Web `chrome://on-device-internals` PNG and Android `adb shell screencap -p /sdcard/sn4.png && adb pull /sdcard/sn4.png` PNG (the existing local `sn4-xiaomi15tpro.png` was corrupted by PowerShell `>` UTF-16LE redirection and omitted from git).
+   - **Android `S-N4` Screenshot:** Committed verified binary PNG [sn4-xiaomi15tpro.png](./sn4-xiaomi15tpro.png); Web `chrome://on-device-internals` PNG still pending before the Phase 0/Phase 3 screenshot gate (`07` §1.3 *Screenshots committed*).
    - Verify Xiaomi 15T Pro AICore `STABLE` weight download over Wi-Fi (`OnDeviceModelStatus.AVAILABLE`) before running Phase 1 `R1-E` `android_aicore_stable` (since `android_aicore_preview` is `B only` per `04` §6.1).
    - Optionally archive a clean-profile `downloadable` Web export log for `S-W1` `sw1-progress-shape` (`1800` numeric callbacks were observed live prior to Batch 1/2 cached exports).
 3. **Phase 2 Client Resilience Notes Captured (Non-Blocking for Phase 0B):**

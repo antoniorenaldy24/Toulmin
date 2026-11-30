@@ -1,0 +1,104 @@
+{
+  "version": "bundled",
+  "gate": {
+    "precision_min": 0.7,
+    "wilson_lb_min": 0.5,
+    "stability_min": 0.6,
+    "pp_pairs_min": 15,
+    "support_wilson_lb_min": 0.8,
+    "ps_pairs_min": 16
+  },
+  "freeze": null,
+  "profiles": {
+    "web_chrome_nano": {
+      "path": "B",
+      "contradicts": { "surface": "QUIET_ESCALATE" },
+      "supported": { "surface": "INFO_ONLY" },
+      "nei": { "surface": "QUIET_ESCALATE" },
+      "authority": {
+        "B1": "advisory",
+        "B2": "advisory",
+        "B3": "advisory",
+        "B5": "advisory",
+        "O2": "advisory"
+      },
+      "supportVerdicts": "advisory",
+      "calibratedVariant": null,
+      "calibration": null,
+      "cf1": null,
+      "probe_expected": null
+    },
+    "android_aicore_stable": {
+      "path": "B",
+      "contradicts": { "surface": "QUIET_ESCALATE" },
+      "supported": { "surface": "INFO_ONLY" },
+      "nei": { "surface": "QUIET_ESCALATE" },
+      "authority": {
+        "B1": "advisory",
+        "B2": "advisory",
+        "B3": "advisory",
+        "B5": "advisory",
+        "O2": "advisory"
+      },
+      "supportVerdicts": "advisory",
+      "calibratedVariant": null,
+      "calibration": null,
+      "cf1": null,
+      "probe_expected": null
+    },
+    "android_aicore_preview": {
+      "path": "B",
+      "contradicts": { "surface": "QUIET_ESCALATE" },
+      "supported": { "surface": "INFO_ONLY" },
+      "nei": { "surface": "QUIET_ESCALATE" },
+      "authority": {
+        "B1": "advisory",
+        "B2": "advisory",
+        "B3": "advisory",
+        "B5": "advisory",
+        "O2": "advisory"
+      },
+      "supportVerdicts": "advisory",
+      "calibratedVariant": null,
+      "calibration": null,
+      "cf1": null,
+      "probe_expected": null
+    },
+    "apple_slm": {
+      "path": "B",
+      "contradicts": { "surface": "QUIET_ESCALATE" },
+      "supported": { "surface": "INFO_ONLY" },
+      "nei": { "surface": "QUIET_ESCALATE" },
+      "authority": {
+        "B1": "advisory",
+        "B2": "advisory",
+        "B3": "advisory",
+        "B5": "advisory",
+        "O2": "advisory"
+      },
+      "supportVerdicts": "advisory",
+      "calibratedVariant": null,
+      "calibration": null,
+      "cf1": null,
+      "probe_expected": null
+    },
+    "no_local_model": {
+      "path": "B",
+      "contradicts": { "surface": "CLOUD_ONLY_WITH_CONSENT" },
+      "supported": { "surface": "INFO_ONLY" },
+      "nei": { "surface": "QUIET_ESCALATE" },
+      "authority": {
+        "B1": "advisory",
+        "B2": "advisory",
+        "B3": "advisory",
+        "B5": "advisory",
+        "O2": "advisory"
+      },
+      "supportVerdicts": "advisory",
+      "calibratedVariant": null,
+      "calibration": null,
+      "cf1": null,
+      "probe_expected": null
+    }
+  }
+}

@@ -21,14 +21,16 @@ import java.util.concurrent.ConcurrentHashMap
 object AndroidOutputCaps {
     private val initialCaps = mapOf(
         "TriageV1" to 200,
-        "TriageFlatV1" to 120,
+        "TriageFlatV1" to 50,
         "VerdictV1" to 220,
-        "VerdictV1_cap30" to 200,
+        "VerdictV1_cap30" to 196,
         "VerdictV1_cap20" to 180,
-        "VerdictFlatV1" to 220,
-        "B5CheckV1" to 120,
+        "VerdictFlatV1" to 212,
+        "VerdictFlatV1_cap30" to 196,
+        "B5CheckV1" to 145,
+        "B5CheckV1_text_json" to 145,
         "O2PhysicalExtractV1" to 200,
-        "O2PhysicalExtractFlatV1" to 140,
+        "O2PhysicalExtractFlatV1" to 71,
         "AltSourcesV1" to 120,
     )
 

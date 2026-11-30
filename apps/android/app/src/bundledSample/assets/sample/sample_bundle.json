@@ -1,0 +1,212 @@
+{
+  "docId": "bundled-sample-v1",
+  "title": "Sample Manuscript (Cardiometabolic Pilot)",
+  "format": "latex",
+  "retractionSnapshotSource": "bundled-retraction-watch-snapshot",
+  "retractedRefIds": ["doi:10.1186/s12916-022-09999-z"],
+  "expectedHeadlineSample": "Sample",
+  "references": [
+    {
+      "refId": "doi:10.5555/toulmin-sample-nonexistent-0001",
+      "citationKey": "missing_doi_sample2024",
+      "doi": "10.5555/toulmin-sample-nonexistent-0001",
+      "title": "Unregistered Synthetic Pilot Supplement Trial",
+      "authors": ["M. Keller", "S. Rao"],
+      "year": 2024,
+      "bibStatus": "DOI_NOT_FOUND",
+      "retracted": false,
+      "checkMetadata": false,
+      "licence": null,
+      "chunks": []
+    },
+    {
+      "refId": "doi:10.1186/s12916-022-09999-z",
+      "citationKey": "retracted_sample2022",
+      "doi": "10.1186/s12916-022-09999-z",
+      "title": "Retracted Biomarker Modulation Study in Metabolic Syndrome",
+      "authors": ["L. Vance", "H. Sato"],
+      "year": 2022,
+      "bibStatus": "RESOLVED",
+      "retracted": true,
+      "checkMetadata": false,
+      "licence": "cc-by",
+      "chunks": [
+        {
+          "sourceKind": "ABSTRACT",
+          "section": "abstract",
+          "text": "Retracted study examining biomarker surrogates in metabolic syndrome patients."
+        }
+      ]
+    },
+    {
+      "refId": "key:smith2020missing",
+      "citationKey": "smith2020missing",
+      "doi": null,
+      "title": "",
+      "authors": [],
+      "year": null,
+      "bibStatus": "UNRESOLVED_KEY",
+      "retracted": false,
+      "checkMetadata": false,
+      "licence": null,
+      "chunks": []
+    },
+    {
+      "refId": "doi:10.1371/journal.pone.0284112",
+      "citationKey": "statin_mismatch2023",
+      "doi": "10.1371/journal.pone.0284112",
+      "title": "Lipid Intensity and Major Adverse Cardiovascular Events in Outpatient Cohorts",
+      "authors": ["R. Alvarez", "W. Chen"],
+      "year": 2023,
+      "bibStatus": "RESOLVED",
+      "retracted": false,
+      "checkMetadata": false,
+      "licence": "cc-by",
+      "chunks": [
+        {
+          "sourceKind": "ABSTRACT",
+          "section": "abstract",
+          "text": "High-intensity statin adherence yielded a 23 percent relative reduction in major adverse cardiovascular events over 24 months across 4,120 outpatients."
+        }
+      ]
+    },
+    {
+      "refId": "doi:10.1186/s13063-022-06511-4",
+      "citationKey": "beta_direction2022",
+      "doi": "10.1186/s13063-022-06511-4",
+      "title": "Perioperative Beta-Blocker Titration and Hemodynamic Safety",
+      "authors": ["P. Lindholm", "D. Nair"],
+      "year": 2022,
+      "bibStatus": "RESOLVED",
+      "retracted": false,
+      "checkMetadata": false,
+      "licence": "cc-by",
+      "chunks": [
+        {
+          "sourceKind": "ABSTRACT",
+          "section": "abstract",
+          "text": "Continuous perioperative beta-blocker titration led to a decrease in postoperative bradycardic events across elective non-cardiac surgical cohorts when protocolized monitoring was applied."
+        }
+      ]
+    },
+    {
+      "refId": "doi:10.1186/s12872-023-03120-8",
+      "citationKey": "clean_troponin2023",
+      "doi": "10.1186/s12872-023-03120-8",
+      "title": "High-Sensitivity Troponin Triage in Acute Chest Pain Units",
+      "authors": ["N. Patel", "C. Okafor"],
+      "year": 2023,
+      "bibStatus": "RESOLVED",
+      "retracted": false,
+      "checkMetadata": false,
+      "licence": "cc-by",
+      "chunks": [
+        {
+          "sourceKind": "ABSTRACT",
+          "section": "abstract",
+          "text": "High-sensitivity cardiac troponin protocols shortened emergency triage time and improved early risk stratification in acute chest pain units."
+        }
+      ]
+    },
+    {
+      "refId": "doi:10.1186/s12913-022-08410-1",
+      "citationKey": "clean_rehab2022",
+      "doi": "10.1186/s12913-022-08410-1",
+      "title": "Structured Cardiac Rehabilitation and 90-Day Readmission Risk",
+      "authors": ["J. Kim", "F. Rossi"],
+      "year": 2022,
+      "bibStatus": "RESOLVED",
+      "retracted": false,
+      "checkMetadata": false,
+      "licence": "cc-by",
+      "chunks": [
+        {
+          "sourceKind": "ABSTRACT",
+          "section": "abstract",
+          "text": "Structured outpatient cardiac rehabilitation programs lowered 90-day hospital readmission rates significantly across enrolled adults."
+        }
+      ]
+    },
+    {
+      "refId": "doi:10.1371/journal.pmed.1003715",
+      "citationKey": "clean_colchicine2021",
+      "doi": "10.1371/journal.pmed.1003715",
+      "title": "Low-Dose Colchicine After Acute Coronary Syndrome",
+      "authors": ["T. Novak", "K. Mensah"],
+      "year": 2021,
+      "bibStatus": "RESOLVED",
+      "retracted": false,
+      "checkMetadata": false,
+      "licence": "cc-by",
+      "chunks": [
+        {
+          "sourceKind": "ABSTRACT",
+          "section": "abstract",
+          "text": "Daily low-dose colchicine administration reduced recurrent ischemic cardiovascular events following acute coronary syndrome."
+        }
+      ]
+    },
+    {
+      "refId": "doi:10.1371/journal.pone.0290441",
+      "citationKey": "oa_fulltext_pk2023",
+      "doi": "10.1371/journal.pone.0290441",
+      "title": "Pharmacokinetics and Renal Dosing of Cardioprotective Anticoagulants",
+      "authors": ["E. Bauer", "Y. Ito"],
+      "year": 2023,
+      "bibStatus": "RESOLVED",
+      "retracted": false,
+      "checkMetadata": false,
+      "licence": "cc-by",
+      "chunks": [
+        {
+          "sourceKind": "ABSTRACT",
+          "section": "abstract",
+          "text": "Population pharmacokinetic modeling characterized drug clearance across ambulatory cohorts."
+        },
+        {
+          "sourceKind": "FULLTEXT",
+          "section": "methods",
+          "text": "For patients with moderate renal impairment, the protocol specified reducing maintenance infusion to 15 mg per day to preserve steady-state exposure."
+        }
+      ]
+    },
+    {
+      "refId": "doi:10.1186/s12933-021-01350-9",
+      "citationKey": "printed_table_ref2021",
+      "doi": "10.1186/s12933-021-01350-9",
+      "title": "Glycemic and Blood Pressure Stratification in Ambulatory Clinics",
+      "authors": ["M. Farah", "B. Osei"],
+      "year": 2021,
+      "bibStatus": "RESOLVED",
+      "retracted": false,
+      "checkMetadata": false,
+      "licence": "cc-by",
+      "chunks": [
+        {
+          "sourceKind": "ABSTRACT",
+          "section": "abstract",
+          "text": "Ambulatory metabolic stratification cohorts were monitored across outpatient visits."
+        }
+      ]
+    },
+    {
+      "refId": "doi:10.1371/journal.pone.0301122",
+      "citationKey": "lab_note_ref2024",
+      "doi": "10.1371/journal.pone.0301122",
+      "title": "Bench Calibration Standards for Buffered Cardio Assays",
+      "authors": ["A. Singh", "U. Becker"],
+      "year": 2024,
+      "bibStatus": "RESOLVED",
+      "retracted": false,
+      "checkMetadata": false,
+      "licence": "cc-by",
+      "chunks": [
+        {
+          "sourceKind": "ABSTRACT",
+          "section": "abstract",
+          "text": "Standard operating guidelines for buffered laboratory reagent preparation."
+        }
+      ]
+    }
+  ]
+}
